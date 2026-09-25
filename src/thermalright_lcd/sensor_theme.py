@@ -26,9 +26,9 @@ DISPLAY_PRESETS: dict[str, tuple[int, int]] = {
 }
 
 ELEMENT_TYPES = frozenset({
-    "text", "sensor_value", "sensor_label", "image", "icon",
+    "text", "sensor_value", "sensor_label", "sensor_label_value", "value_unit", "image", "icon",
     "progress_bar", "horizontal_bar", "vertical_bar", "ring_gauge",
-    "arc_gauge", "line_graph", "clock", "date",
+    "arc_gauge", "line_graph", "area_graph", "progress_indicator", "clock", "date", "fps", "frametime",
 })
 
 _COMMON_ELEMENT_FIELDS = {
@@ -36,10 +36,11 @@ _COMMON_ELEMENT_FIELDS = {
     "foreground_color", "background_color", "border_color", "border_width", "corner_radius",
     "shadow", "shadow_color", "shadow_offset_x", "shadow_offset_y", "shadow_blur",
     "glow", "glow_color", "glow_strength",
+    "animation", "animation_duration",
 }
 _TYPOGRAPHY_FIELDS = {
     "text", "font_family", "font_file", "font_size", "font_weight", "italic", "alignment",
-    "vertical_alignment", "letter_spacing", "text_color",
+    "vertical_alignment", "letter_spacing", "text_color", "padding", "text_outline_color", "text_outline_width",
 }
 _SENSOR_FIELDS = {
     "sensor_binding", "unit", "decimal_precision", "prefix", "suffix", "minimum", "maximum",
@@ -55,13 +56,13 @@ def applicable_element_fields(element_type: str) -> frozenset[str]:
     if element_type not in ELEMENT_TYPES:
         raise ThemeValidationError(f"unsupported element type: {element_type}")
     allowed = set(_COMMON_ELEMENT_FIELDS)
-    if element_type in {"text", "sensor_value", "sensor_label", "clock", "date"}:
+    if element_type in {"text", "sensor_value", "sensor_label", "sensor_label_value", "value_unit", "clock", "date", "fps", "frametime"}:
         allowed.update(_TYPOGRAPHY_FIELDS)
-    if element_type in {"sensor_value", "sensor_label", "progress_bar", "horizontal_bar", "vertical_bar", "ring_gauge", "arc_gauge", "line_graph"}:
+    if element_type in {"sensor_value", "sensor_label", "sensor_label_value", "value_unit", "fps", "frametime", "progress_bar", "progress_indicator", "horizontal_bar", "vertical_bar", "ring_gauge", "arc_gauge", "line_graph", "area_graph"}:
         allowed.update(_SENSOR_FIELDS)
-    if element_type in {"progress_bar", "horizontal_bar", "vertical_bar", "ring_gauge", "arc_gauge"}:
+    if element_type in {"progress_bar", "progress_indicator", "horizontal_bar", "vertical_bar", "ring_gauge", "arc_gauge"}:
         allowed.update(_GAUGE_BAR_FIELDS)
-    if element_type == "line_graph":
+    if element_type in {"line_graph", "area_graph"}:
         allowed.update(_GRAPH_FIELDS)
     if element_type in {"image", "icon"}:
         allowed.update(_IMAGE_FIELDS)
@@ -203,6 +204,9 @@ class ThemeElement:
     vertical_alignment: str = "middle"
     letter_spacing: float = 0.0
     text_color: str = "#F2F6FF"
+    padding: float = 0.0
+    text_outline_color: str = "transparent"
+    text_outline_width: float = 0.0
 
     foreground_color: str = "#2BC8FF"
     background_color: str = "transparent"
@@ -217,6 +221,8 @@ class ThemeElement:
     glow: bool = False
     glow_color: str = "#2BC8FF80"
     glow_strength: float = 6.0
+    animation: str = "none"
+    animation_duration: float = 0.5
 
     sensor_binding: str = ""
     unit: str = ""
@@ -262,10 +268,10 @@ class ThemeElement:
             raise ThemeValidationError("element name is required and must be at most 128 characters")
         if self.type not in ELEMENT_TYPES:
             raise ThemeValidationError(f"unsupported element type: {self.type}")
-        for key in ("x", "y", "width", "height", "rotation", "opacity", "font_size", "letter_spacing",
+        for key in ("x", "y", "width", "height", "rotation", "opacity", "font_size", "letter_spacing", "padding", "text_outline_width",
                     "border_width", "corner_radius", "shadow_offset_x", "shadow_offset_y", "shadow_blur",
                     "glow_strength", "minimum", "maximum", "thickness", "start_angle", "end_angle",
-                    "history_duration", "line_width", "scale_min", "scale_max"):
+                    "history_duration", "line_width", "scale_min", "scale_max", "animation_duration"):
             setattr(self, key, _finite(getattr(self, key), key))
         if self.width <= 0 or self.height <= 0 or self.width > MAX_CANVAS_EDGE or self.height > MAX_CANVAS_EDGE:
             raise ThemeValidationError("element dimensions must be positive and bounded")
@@ -273,6 +279,8 @@ class ThemeElement:
             raise ThemeValidationError("element position is outside supported limits")
         if not 0 <= self.opacity <= 1:
             raise ThemeValidationError("opacity must be between 0 and 1")
+        if self.padding < 0 or self.text_outline_width < 0:
+            raise ThemeValidationError("padding and text outline width cannot be negative")
         self.font_weight = _integer(self.font_weight, "font_weight")
         if not 1 <= self.font_size <= 512 or not 100 <= self.font_weight <= 900:
             raise ThemeValidationError("font size or weight is outside supported limits")
@@ -295,23 +303,25 @@ class ThemeElement:
             raise ThemeValidationError("invalid gauge/bar direction")
         if self.image_fit not in {"contain", "cover", "stretch", "crop"}:
             raise ThemeValidationError("invalid image_fit")
+        if self.animation not in {"none", "smooth", "fade", "pulse"} or not 0.05 <= self.animation_duration <= 10:
+            raise ThemeValidationError("invalid animation configuration")
         for key in ("visible", "locked", "italic", "shadow", "glow", "fill", "smoothing", "automatic_scale"):
             if not isinstance(getattr(self, key), bool):
                 raise ThemeValidationError(f"{key} must be true or false")
-        for key in ("text", "font_family", "font_file", "sensor_binding", "unit", "prefix", "suffix", "unavailable_text", "asset", "time_format", "date_format"):
+        for key in ("text", "font_family", "font_file", "sensor_binding", "unit", "prefix", "suffix", "unavailable_text", "asset", "time_format", "date_format", "animation"):
             if not isinstance(getattr(self, key), str):
                 raise ThemeValidationError(f"{key} must be a string")
         if not isinstance(self.crop, list) or len(self.crop) != 4 or any(not 0 <= _finite(item, "crop") <= 1 for item in self.crop):
             raise ThemeValidationError("crop must contain four normalized values")
         if self.crop[2] <= self.crop[0] or self.crop[3] <= self.crop[1]:
             raise ThemeValidationError("crop right/bottom must exceed left/top")
-        for key in ("text_color", "foreground_color", "background_color", "border_color", "shadow_color",
+        for key in ("text_color", "text_outline_color", "foreground_color", "background_color", "border_color", "shadow_color",
                     "glow_color", "track_color", "value_color", "warning_color", "critical_color", "fill_color"):
             setattr(self, key, _color(getattr(self, key), key))
         self.asset = _safe_member(self.asset, "assets/")
         self.font_file = _safe_member(self.font_file, "fonts/")
-        if self.type in {"sensor_value", "sensor_label", "progress_bar", "horizontal_bar", "vertical_bar",
-                         "ring_gauge", "arc_gauge", "line_graph"} and not self.sensor_binding:
+        if self.type in {"sensor_value", "sensor_label", "sensor_label_value", "value_unit", "fps", "frametime", "progress_bar", "progress_indicator", "horizontal_bar", "vertical_bar",
+                         "ring_gauge", "arc_gauge", "line_graph", "area_graph"} and not self.sensor_binding:
             raise ThemeValidationError(f"{self.type} requires sensor_binding")
         if self.type in {"image", "icon"} and not self.asset:
             raise ThemeValidationError(f"{self.type} requires an asset")
@@ -344,6 +354,10 @@ class SensorTheme:
     description: str = ""
     author: str = ""
     background_color: str = "#03070D"
+    background_asset: str = ""
+    background_fit: str = "cover"
+    background_opacity: float = 1.0
+    background_locked: bool = True
     schema_version: int = SCHEMA_VERSION
     format: str = THEME_FORMAT
     metadata: dict[str, object] = field(default_factory=dict)
@@ -364,6 +378,13 @@ class SensorTheme:
         if duplicates:
             raise ThemeValidationError(f"duplicate element ids: {', '.join(sorted(duplicates))}")
         self.background_color = _color(self.background_color, "background_color", allow_empty=False)
+        self.background_asset = _safe_member(str(self.background_asset), "assets/")
+        if self.background_fit not in {"contain", "cover", "stretch", "center", "native"}:
+            raise ThemeValidationError("background_fit must be contain, cover, stretch, center, or native")
+        self.background_opacity = _finite(self.background_opacity, "background_opacity")
+        if not 0 <= self.background_opacity <= 1:
+            raise ThemeValidationError("background_opacity must be between 0 and 1")
+        self.background_locked = bool(self.background_locked)
         if not isinstance(self.description, str) or not isinstance(self.author, str):
             raise ThemeValidationError("theme description and author must be strings")
         if not isinstance(self.metadata, dict):
@@ -378,7 +399,9 @@ class SensorTheme:
             "id": self.id, "name": self.name, "canvas": asdict(self.canvas),
             "elements": [element.to_dict() for element in self.elements],
             "description": self.description, "author": self.author,
-            "background_color": self.background_color, "schema_version": self.schema_version,
+            "background_color": self.background_color, "background_asset": self.background_asset,
+            "background_fit": self.background_fit, "background_opacity": self.background_opacity,
+            "background_locked": self.background_locked, "schema_version": self.schema_version,
             "format": self.format, "metadata": deepcopy(self.metadata),
         }
 
@@ -442,6 +465,8 @@ def migrate_theme_dict(raw: Mapping[str, object]) -> dict[str, object]:
 def validate_theme(theme: SensorTheme, available_resources: Iterable[str] = ()) -> None:
     """Validate references after structural dataclass validation."""
     available = set(available_resources)
+    if theme.background_asset and theme.background_asset not in available:
+        raise ThemeValidationError(f"referenced theme resource is missing: {theme.background_asset}")
     for element in theme.elements:
         for resource in (element.asset, element.font_file):
             if resource and resource not in available:
