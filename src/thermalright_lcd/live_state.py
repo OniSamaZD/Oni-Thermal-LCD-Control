@@ -121,8 +121,10 @@ class RealUsbTransport(UsbTransport):
     def pending_input(self):
         if not self.usb_handle: return False
         ep=int(self.target["response_endpoint"],16)
+        open_response=self.target.get("open_response")
+        if not open_response: return False
         self.api.set_timeout(self.usb_handle,ep,1)
-        try: return bool(self.api.read_pipe(self.usb_handle,ep,self.target["open_response"]["payload_size"]))
+        try: return bool(self.api.read_pipe(self.usb_handle,ep,int(open_response.get("payload_size",512))))
         except TransportTimeout: return False
     def revalidate(self,expected):
         current=self.identity_supplier(); validate_identity(current,expected)

@@ -82,7 +82,36 @@ class HwinfoProvider(_MemoryProvider):
                 "value": value, "canonical_key": _canonical(name, unit),
                 "type": reading_type,
             })
+        _append_hwinfo_vram_totals(records)
         return records
+
+
+def _append_hwinfo_vram_totals(records: list[dict[str, Any]]) -> None:
+    """Derive VRAM used/total in GB from HWiNFO's per-adapter MB pair."""
+    by_adapter: dict[str, dict[str, float]] = {}
+    for record in records:
+        name = str(record.get("name", "")).casefold()
+        if name not in {"gpu memory available", "gpu memory allocated"}:
+            continue
+        try:
+            value = float(record["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if str(record.get("unit", "")).casefold() != "mb" or value < 0:
+            continue
+        key = str(record.get("category", "GPU"))
+        by_adapter.setdefault(key, {})["available" if "available" in name else "allocated"] = value
+    for index, (category, pair) in enumerate(sorted(by_adapter.items())):
+        if set(pair) != {"available", "allocated"}:
+            continue
+        used_gb = pair["allocated"] / 1024.0
+        total_gb = (pair["available"] + pair["allocated"]) / 1024.0
+        records.extend((
+            {"id": f"derived-vram-used:{index}", "name": "GPU Memory Used", "category": category,
+             "unit": "GB", "value": used_gb, "canonical_key": "gpu.memory_used"},
+            {"id": f"derived-vram-total:{index}", "name": "GPU Memory Total", "category": category,
+             "unit": "GB", "value": total_gb, "canonical_key": "gpu.memory_total"},
+        ))
 
 
 class AfterburnerProvider(_MemoryProvider):
@@ -101,26 +130,35 @@ class AfterburnerProvider(_MemoryProvider):
         if not isinstance(snapshot, (bytes, bytearray, memoryview)):
             return _structured_records(snapshot)
         data = bytes(snapshot)
-        if data[:4] != b"MAHM" or len(data) < 32:
+        # The header signature is the multi-character constant 'MAHM' (0x4D41484D), i.e. bytes b"MHAM" in memory;
+        # 0xDEAD means Afterburner is shutting down. b"MAHM" is accepted too (test fixtures / other writers).
+        if len(data) < 20 or data[:4] not in {b"MHAM", b"MAHM"}:
+            if data[:4] == b"\xad\xde\x00\x00":
+                return []
             return _structured_records(data)
         _signature, version, header_size, count, entry_size = struct.unpack_from("<IIIII", data, 0)
-        if not (32 <= header_size <= len(data)) or entry_size < 100:
+        if not (20 <= header_size <= len(data)) or entry_size < 64:
             raise ValueError(f"unsupported MAHM layout version {version:#x}")
         _bounds(data, header_size, entry_size, count)
+        # Real Afterburner entries: five MAX_PATH (260 byte) strings - name, units, localized name, localized units,
+        # recommended format - then data / min / max floats. Compact layouts (name 32, unit 16, value at 112) remain
+        # supported for older fixtures.
+        if entry_size >= 5 * 260 + 4:
+            name_span, unit_span, value_offset = (0, 260), (260, 520), 5 * 260
+        else:
+            name_span, unit_span, value_offset = (0, 32), (32, 48), 112
+            if entry_size < value_offset + 4:
+                raise ValueError("truncated MAHM entry")
         records = []
         for index in range(count):
             entry = data[header_size + index * entry_size:header_size + (index + 1) * entry_size]
-            # Stable leading fields in the public MAHM entry ABI.
-            name = _cstring(entry[0:32])
-            unit = _cstring(entry[32:48])
+            name = _cstring(entry[name_span[0]:name_span[1]])
+            unit = _cstring(entry[unit_span[0]:unit_span[1]])
             if not name:
                 continue
-            # Public v2 entries keep current/min/max float values after the
-            # localized strings and recommended-format field (offset 112).
-            value_offset = 112
-            if entry_size < value_offset + 4:
-                raise ValueError("truncated MAHM entry")
             value = struct.unpack_from("<f", entry, value_offset)[0]
+            if not (value == value) or abs(value) >= 3.0e38:   # FLT_MAX / NaN: no data for this source
+                continue
             records.append({"id": name, "name": name, "unit": unit, "value": value,
                             "category": _category(name, unit), "canonical_key": _canonical(name, unit)})
         return records
@@ -207,14 +245,66 @@ class Aida64Provider(_MemoryProvider):
         return records
 
 
+def _native_hardware_names(winreg_module: Any | None = None) -> tuple[str, str]:
+    """Read static CPU/GPU marketing names without spawning a system command."""
+    if winreg_module is None:
+        try:
+            import winreg as winreg_module
+        except ImportError:
+            return "", ""
+
+    def value(path: str, name: str) -> str:
+        try:
+            with winreg_module.OpenKey(winreg_module.HKEY_LOCAL_MACHINE, path) as key:
+                raw, _kind = winreg_module.QueryValueEx(key, name)
+        except OSError:
+            return ""
+        text = str(raw or "").strip()
+        return text.rsplit(";", 1)[-1].strip()
+
+    cpu = value(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
+    adapters: list[str] = []
+    root_path = r"SYSTEM\CurrentControlSet\Enum\PCI"
+    try:
+        with winreg_module.OpenKey(winreg_module.HKEY_LOCAL_MACHINE, root_path) as root:
+            device_count, _values, _modified = winreg_module.QueryInfoKey(root)
+            device_names = [winreg_module.EnumKey(root, index) for index in range(device_count)]
+    except OSError:
+        device_names = []
+    for device_name in device_names:
+        device_path = f"{root_path}\\{device_name}"
+        try:
+            with winreg_module.OpenKey(winreg_module.HKEY_LOCAL_MACHINE, device_path) as device_key:
+                instance_count, _values, _modified = winreg_module.QueryInfoKey(device_key)
+                instances = [winreg_module.EnumKey(device_key, index) for index in range(instance_count)]
+        except OSError:
+            continue
+        for instance in instances:
+            path = f"{device_path}\\{instance}"
+            display_class = value(path, "Class").casefold() == "display"
+            display_guid = value(path, "ClassGUID").casefold() == "{4d36e968-e325-11ce-bfc1-08002be10318}"
+            if not (display_class or display_guid):
+                continue
+            name = value(path, "FriendlyName") or value(path, "DeviceDesc")
+            if name and "microsoft basic display" not in name.casefold():
+                adapters.append(name)
+    unique = sorted(set(adapters), key=lambda name: (
+        not any(token in name.casefold() for token in ("nvidia", "geforce", "radeon rx", "intel arc")),
+        name.casefold(),
+    ))
+    return cpu, unique[0] if unique else ""
+
+
 class NativeBasicProvider(SensorProvider):
     """Safe basic Windows/process fallback, lazily importing psutil."""
 
     name = "Windows Basic"
 
-    def __init__(self, psutil_module: Any | None = None) -> None:
+    def __init__(self, psutil_module: Any | None = None, *, identity_reader: Any | None = None) -> None:
         super().__init__()
         self._psutil = psutil_module
+        self._identity_reader = identity_reader or _native_hardware_names
+        self._identity: tuple[str, str] | None = None
 
     def _read_values(self) -> tuple[SensorValue, ...]:
         psutil = self._psutil
@@ -225,12 +315,25 @@ class NativeBasicProvider(SensorProvider):
                 raise FileNotFoundError("psutil is not installed") from exc
             psutil = psutil_module
         now = time.time()
+        memory_snapshot = psutil.virtual_memory()
         cpu = SensorDefinition("cpu.total", self.name, "CPU Usage", "CPU", "%", "cpu.usage")
         memory = SensorDefinition("memory.used", self.name, "Memory Usage", "Memory", "%", "memory.usage")
-        return (
+        memory_total = SensorDefinition("memory.total", self.name, "System Memory Total", "Memory", "GB", "memory.total")
+        values = [
             SensorValue(cpu, float(psutil.cpu_percent(interval=None)), now),
-            SensorValue(memory, float(psutil.virtual_memory().percent), now),
-        )
+            SensorValue(memory, float(memory_snapshot.percent), now),
+        ]
+        total_bytes = getattr(memory_snapshot, "total", 0)
+        if total_bytes:
+            values.append(SensorValue(memory_total, round(float(total_bytes) / (1024 ** 3), 1), now))
+        if self._identity is None:
+            self._identity = tuple(self._identity_reader())
+        cpu_name, gpu_name = self._identity
+        if cpu_name:
+            values.append(SensorValue(SensorDefinition("cpu.model", self.name, "CPU Model", "CPU", "", "cpu.model"), cpu_name, now))
+        if gpu_name:
+            values.append(SensorValue(SensorDefinition("gpu.model", self.name, "GPU Model", "GPU", "", "gpu.model"), gpu_name, now))
+        return tuple(values)
 
 
 # Friendly spellings retained as aliases so UI/config code need not encode the
@@ -274,7 +377,11 @@ def _bounds(data: bytes, offset: int, size: int, count: int) -> None:
 
 
 def _cstring(value: bytes) -> str:
-    return value.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+    raw = value.split(b"\0", 1)[0]
+    try:
+        return raw.decode("utf-8").strip()
+    except UnicodeDecodeError:   # ANSI writers (e.g. Afterburner's "\xb0C")
+        return raw.decode("cp1252", "replace").strip()
 
 
 def _number_or_text(value: str) -> float | str:

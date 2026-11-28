@@ -98,9 +98,9 @@ class GuiTests(unittest.TestCase):
     def test_hardware_monitor_zero_state_then_blank_save_and_apply(self):
         from thermalright_lcd.monitor_designer import HardwareMonitorDesigner
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d}),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
-            window=MainWindow();page=window.hardware_monitor_page;page.refresh();self.assertEqual(page.layout.count(),0);self.assertEqual(page.layout.placeholderText(),"No saved layouts");self.assertFalse(page.play_button.isEnabled());self.assertFalse(page.overlay_button.isEnabled())
+            window=MainWindow();page=window.hardware_monitor_page;page.refresh();self.assertGreater(page.layout.count(),0);self.assertEqual(page.layout.currentData()[0],"theme");self.assertTrue(page.play_button.isEnabled());self.assertTrue(page.overlay_button.isEnabled())
             designer=HardwareMonitorDesigner(window.settings,window.store,window);self.assertEqual(designer.layout.elements,[]);designer.add_element();designer.layout_name.setText("Desk Stats");self.assertTrue(designer.save());designer.reject();page.refresh()
-            self.assertGreaterEqual(page.layout.findText("Desk Stats"),0);self.assertTrue(page.play_button.isEnabled());self.assertTrue(page.overlay_button.isEnabled())
+            saved_index=next((index for index in range(page.layout.count()) if page.layout.itemData(index)==("layout","Desk Stats")),-1);self.assertGreaterEqual(saved_index,0);page.layout.setCurrentIndex(saved_index);self.assertTrue(page.play_button.isEnabled());self.assertTrue(page.overlay_button.isEnabled())
             with patch.object(window,"start_monitor_layout") as apply_layout:page.play();apply_layout.assert_called_once();self.assertEqual(apply_layout.call_args.args[1].name,"Desk Stats")
             window.shutdown()
     def test_tray_icon_actions_and_compact_controls(self):
@@ -127,6 +127,27 @@ class GuiTests(unittest.TestCase):
                     self.assertLessEqual(card.preview.geometry().right(),card.preview_column.contentsRect().right())
                     self.assertAlmostEqual(card.preview.width()/card.preview.height(),card.size_target[0]/card.size_target[1],delta=.04)
             window.set_display_layout("stacked");QTest.qWait(80);first,second=window.cards;self.assertEqual(window.display_splitter.orientation(),Qt.Vertical);self.assertLess(first.geometry().bottom(),second.geometry().top());window.shutdown()
+
+    def test_display_workspace_previews_use_physical_scale_without_moving_controls(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d}),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
+            window=MainWindow();window.show();window.open_display_workspace();window.set_display_layout("side_by_side")
+            sessions=tuple(card.session for card in window.cards)
+            self.assertEqual(window.left.device_name_label.text(),"Trofeo Vision 9.16 LCD")
+            self.assertEqual(window.right.device_name_label.text(),"Trofeo Vision LCD 6.86")
+            for width,height in ((1920,1080),(1600,900),(1366,768),(1280,800)):
+                window.resize(width,height);QTest.qWait(90);self.app.processEvents();wide,compact=window.left,window.right
+                wide_diagonal=(wide.preview.width()**2+wide.preview.height()**2)**.5;compact_diagonal=(compact.preview.width()**2+compact.preview.height()**2)**.5
+                self.assertGreater(wide.preview.width(),compact.preview.width())
+                self.assertGreater(wide_diagonal/compact_diagonal,1.0)
+                self.assertLessEqual(wide_diagonal/compact_diagonal,1.16)
+                self.assertLessEqual(abs(wide.preview.width()-wide.preview.height()*(1920/462)),2.0)
+                self.assertLessEqual(abs(compact.preview.width()-compact.preview.height()*(1280/480)),2.0)
+                self.assertLessEqual(abs(wide.unified_inspector.width()-compact.unified_inspector.width()),2)
+                self.assertLessEqual(max(card.unified_inspector.width() for card in window.cards),560)
+            for _ in range(3):
+                window.set_display_layout("stacked");QTest.qWait(70);window.set_display_layout("side_by_side");QTest.qWait(70)
+            self.assertEqual(tuple(card.session for card in window.cards),sessions)
+            self.assertEqual(len({id(card) for card in window.cards}),2);window.shutdown()
 
     def test_collapsed_home_connected_display_manage_controls_remain_readable(self):
         from PySide6.QtWidgets import QPushButton
@@ -159,6 +180,17 @@ class GuiTests(unittest.TestCase):
             self.assertEqual((window.left.session,window.right.session),sessions);self.assertEqual((window.left.scheduler,window.right.scheduler),schedulers);self.assertTrue(window.left.playing and window.right.playing)
             window.setGeometry(5,5,840,600);self.app.processEvents();window.display_splitter.setSizes([420,280]);window.shutdown()
             restored=MainWindow();self.assertEqual(restored.settings.display_layout,"stacked");self.assertEqual(restored.settings.display_order,["0416:5302","0416:5408"]);self.assertGreaterEqual(restored.width(),820);self.assertGreaterEqual(restored.height(),600);restored.shutdown()
+
+    def test_swap_visibly_reorders_cards_without_changing_physical_identity(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d}),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
+            window=MainWindow();window.show();window.open_display_workspace();window.set_display_layout("side_by_side");QTest.qWait(80)
+            before=[window.display_splitter.widget(index).device_id for index in range(window.display_splitter.count())]
+            physical={card.device_id:(card.session,getattr(card,"physical_id",None)) for card in window.cards}
+            window.swap_display_order();QTest.qWait(80)
+            after=[window.display_splitter.widget(index).device_id for index in range(window.display_splitter.count())]
+            self.assertEqual(after,list(reversed(before)))
+            self.assertEqual({card.device_id:(card.session,getattr(card,"physical_id",None)) for card in window.cards},physical)
+            window.shutdown();restored=MainWindow();self.assertEqual(restored.settings.display_order,after);restored.shutdown()
     def test_unified_view_switch_preserves_sessions_schedulers_and_playback(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d}):
             window=MainWindow();window.sync_toggle.setChecked(True);window.left.playing=window.right.playing=True;sessions=(window.left.session,window.right.session);schedulers=(window.left.scheduler,window.right.scheduler)

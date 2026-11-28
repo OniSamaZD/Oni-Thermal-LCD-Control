@@ -239,6 +239,7 @@ class MonitorRenderer:
         box=draw.textbbox((0,0),text,font=font);tw,th=box[2]-box[0],box[3]-box[1]
         x=e.padding if e.align=="left" else (e.width-tw)/2 if e.align=="center" else e.width-e.padding-tw
         y=e.padding if e.vertical_align=="top" else (e.height-th)/2 if e.vertical_align=="middle" else e.height-e.padding-th
+        x=max(0.0,min(float(e.width)-tw,x));y=max(0.0,min(float(e.height)-th,y))
         return x,y
     def _draw_element(self,destination,e,values,history):
         if not e.visible:return
@@ -254,7 +255,23 @@ class MonitorRenderer:
                 text=datetime.now().strftime(e.format_string or ("%H:%M" if e.kind=="clock" else "%A, %d %B"))
             if e.kind=="icon + value" and e.image and Path(e.image).is_file():
                 with Image.open(e.image) as source:icon=source.convert("RGBA");icon.thumbnail((max(1,e.height-2*e.padding),max(1,e.height-2*e.padding)));layer.alpha_composite(icon,(e.padding,e.padding))
-            font=self._font(e);xy=self._text_xy(draw,e,text,font)
+            font=self._font(e)
+            # Auto-shrink font when text exceeds element bounds, matching the
+            # sensor theme renderer's behavior so long values never clip.
+            available_w=max(1.0,float(e.width-2*e.padding));available_h=max(1.0,float(e.height-2*e.padding))
+            while font.size>9:
+                tw=draw.textlength(text,font=font);bounds=draw.textbbox((0,0),text or " ",font=font)
+                if tw<=available_w and bounds[3]-bounds[1]<=available_h:break
+                font=ImageFont.load_default(max(9,font.size-1))
+            # If text still exceeds the available width at minimum font size,
+            # truncate with ellipsis rather than drawing past element bounds.
+            tw=draw.textlength(text,font=font)
+            if tw>available_w:
+                ellipsis="…"
+                while len(text)>1 and draw.textlength(text[:-1]+ellipsis,font=font)>available_w:
+                    text=text[:-1]
+                text=text[:-1]+ellipsis if len(text)>1 else ellipsis
+            xy=self._text_xy(draw,e,text,font)
             if e.shadow_color and e.shadow_offset:draw.text((xy[0]+e.shadow_offset,xy[1]+e.shadow_offset),text,fill=e.shadow_color,font=font)
             draw.text(xy,text,fill=e.color,font=font,stroke_width=max(0,e.outline_width),stroke_fill=e.outline_color or None)
         elif e.kind in {"horizontal bar","vertical bar","gauge"}:

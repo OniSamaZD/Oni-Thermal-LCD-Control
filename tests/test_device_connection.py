@@ -5,7 +5,7 @@ from pathlib import Path
 
 from thermalright_lcd.device_connection import GeneratedFrameConnection, build_gui_sender, application_root
 from thermalright_lcd.encoder import encode_5302, encode_5408
-from thermalright_lcd.live_state import DryRunUsbTransport, SafetyError, expected_identity, load_sequence
+from thermalright_lcd.live_state import DryRunUsbTransport, RealUsbTransport, SafetyError, expected_identity, load_sequence
 from thermalright_lcd.replay import load_allowlist
 
 
@@ -62,3 +62,28 @@ class GeneratedConnectionTests(unittest.TestCase):
         sender=GeneratedFrameConnection(target,seq,tr,conflict_supplier=lambda:[])
         with self.assertRaises(Exception):sender(self.encoded(pid))
         self.assertTrue(tr.closed);self.assertFalse(tr.opened);self.assertEqual(len(tr.writes),1)
+
+
+class RealUsbTransportPendingInputTests(unittest.TestCase):
+    """pending_input must not raise KeyError when open_response is missing."""
+
+    class _MockApi:
+        def __init__(self):self.calls=[]
+        def set_timeout(self,handle,endpoint,timeout_ms):self.calls.append(("set_timeout",endpoint,timeout_ms))
+        def read_pipe(self,handle,endpoint,length):self.calls.append(("read_pipe",endpoint,length));return b""
+
+    def test_pending_input_missing_open_response_returns_false(self):
+        target={"vid_pid":"0416:5408","response_endpoint":"0x81"}
+        api=self._MockApi()
+        transport=RealUsbTransport(target,lambda:None,api,4096,512*1024)
+        transport.usb_handle=object()
+        self.assertFalse(transport.pending_input())
+        self.assertEqual(api.calls,[])
+
+    def test_pending_input_with_open_response_reads_payload_size(self):
+        target={"vid_pid":"0416:5408","response_endpoint":"0x81","open_response":{"payload_size":512}}
+        api=self._MockApi()
+        transport=RealUsbTransport(target,lambda:None,api,4096,512*1024)
+        transport.usb_handle=object()
+        self.assertFalse(transport.pending_input())
+        self.assertEqual(api.calls,[("set_timeout",0x81,1),("read_pipe",0x81,512)])

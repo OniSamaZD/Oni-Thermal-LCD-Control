@@ -58,17 +58,23 @@ class UsbPcapRecorder:
         self.executable=executable;self.popen=popen;self.sleep=sleep;self.process=None
         self.stdout_handle=None;self.stderr_handle=None;self.command=[];self.controller=None;self.output=None
 
-    def start(self,controller:str,output:Path,elevated:bool=False,startup_wait:float=1.0):
+    def start(self,controller:str,output:Path,elevated:bool=False,startup_wait:float=1.0,
+              *,device_addresses:tuple[int,...]=(),capture_all:bool=True):
         if not re.fullmatch(r"USBPcap[1-9][0-9]*",controller):raise RecorderStartupError("invalid USBPcap controller")
         if elevated:raise RecorderElevationError("detached elevation cannot preserve a reliable recorder process handle")
         if not self.executable.is_file():raise RecorderStartupError("USBPcapCMD not found")
         output=output.resolve()
         if not output.parent.is_dir():raise RecorderStartupError("capture output directory does not exist")
         if output.exists():raise RecorderStartupError("capture output already exists")
+        addresses=tuple(int(value) for value in device_addresses)
+        if any(value<1 or value>127 for value in addresses):raise RecorderStartupError("invalid USB device address")
+        if addresses and capture_all:raise RecorderStartupError("target address and capture-all scopes are mutually exclusive")
+        if not addresses and not capture_all:raise RecorderStartupError("capture scope is empty")
         self.controller=controller;self.output=output
         stdout_path=output.with_suffix(output.suffix+".stdout.log");stderr_path=output.with_suffix(output.suffix+".stderr.log")
         self.stdout_handle=stdout_path.open("wb");self.stderr_handle=stderr_path.open("wb")
-        self.command=[str(self.executable),"-d",rf"\\.\{controller}","-o",str(output),"--inject-descriptors","-A"]
+        self.command=[str(self.executable),"-d",rf"\\.\{controller}","-o",str(output),"--inject-descriptors"]
+        self.command.extend(["--devices",",".join(map(str,addresses))] if addresses else ["-A"])
         flags=getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0)
         try:self.process=self.popen(self.command,stdin=subprocess.DEVNULL,stdout=self.stdout_handle,stderr=self.stderr_handle,creationflags=flags)
         except OSError as exc:

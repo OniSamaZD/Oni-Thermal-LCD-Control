@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from PIL import Image, ImageOps
-from .subprocess_utils import hidden_subprocess_kwargs
+from .subprocess_utils import consoleless_subprocess_kwargs
 
 
 def timeline_frame_indices(source_fps:float,target_fps:float,duration_seconds:float)->list[int]:
@@ -143,27 +143,43 @@ class PyAvVideoSource:
             except StopIteration:break
         return skipped
     def close(self):
+        frames,self._frames=getattr(self,"_frames",None),iter(())
+        try:
+            if frames is not None:frames.close()
+        except Exception:pass
         container,self.container=self.container,None
         if container is not None:container.close()
+        self.stream=None;self.hwaccel=None
 
 
 class FfmpegScaledVideoSource:
     """Optional early-downscale decoder; one bounded helper per playing video."""
-    def __init__(self,path:Path,decode_size:tuple[int,int],loop:bool=True,executable:str|None=None,hardware_acceleration:str|None=None,output_fps:float|None=None):
+    def __init__(self,path:Path,decode_size:tuple[int,int],loop:bool=True,executable:str|None=None,hardware_acceleration:str|None=None,output_fps:float|None=None,cover:bool=False):
         import cv2
         self.path=Path(path);self.loop=loop;self.executable=executable or shutil.which("ffmpeg");self.sequential_stream=True
         if not self.executable:raise ValueError("ffmpeg executable is unavailable")
-        probe=cv2.VideoCapture(str(path),cv2.CAP_FFMPEG,[cv2.CAP_PROP_N_THREADS,1]);fps=float(probe.get(cv2.CAP_PROP_FPS));probe.release();self.source_fps=fps if fps>0 else 30.0;self.fps=float(output_fps) if output_fps else self.source_fps
-        self.width,self.height=map(int,decode_size);self.frame_bytes=self.width*self.height*3;self.index=0;self.closed=False
+        probe=cv2.VideoCapture(str(path),cv2.CAP_FFMPEG,[cv2.CAP_PROP_N_THREADS,1]);fps=float(probe.get(cv2.CAP_PROP_FPS));probe_w=probe.get(cv2.CAP_PROP_FRAME_WIDTH);probe_h=probe.get(cv2.CAP_PROP_FRAME_HEIGHT);probe.release();self.source_fps=fps if fps>0 else 30.0;self.fps=float(output_fps) if output_fps else self.source_fps
+        self.width,self.height=map(int,decode_size);self.index=0;self.closed=False
+        free=cover=="free"
+        if free:
+            # moved/zoomed media: keep the whole picture (aspect kept, no crop, no bars) at about the LCD's cover size,
+            # the per-frame placement then positions it; never upscale beyond the source.
+            sw=max(1,int(probe_w));sh=max(1,int(probe_h));scale=min(1.0,max(self.width/sw,self.height/sh))
+            self.width=max(2,round(sw*scale));self.height=max(2,round(sh*scale))
+        self.frame_bytes=self.width*self.height*3
         command=[self.executable,"-hide_banner","-loglevel","error","-threads","1","-filter_threads","1","-filter_complex_threads","1"]
         if hardware_acceleration:command += ["-hwaccel",hardware_acceleration]
         if loop:command += ["-stream_loop","-1"]
         select=f"fps={float(output_fps):.6f}," if output_fps else ""
-        vf=(select+f"scale={self.width}:{self.height}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+        # cover (Fill/Crop, zoom or pan): scale up to cover and centre-crop, like PyAvVideoSource(cover=True);
+        # otherwise letterbox. A letterboxed frame can never be "filled" again downstream.
+        vf=(select+f"scale={self.width}:{self.height}:flags=fast_bilinear" if free else
+            select+f"scale={self.width}:{self.height}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={self.width}:{self.height}" if cover else
+            select+f"scale={self.width}:{self.height}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
             f"pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2:black")
         command += ["-i",str(self.path),"-an","-sn","-vf",vf,"-pix_fmt","bgr24","-f","rawvideo","pipe:1"]
         self.backend=f"Hardware ({hardware_acceleration})" if hardware_acceleration else "CPU fallback (FFmpeg scaled)"
-        self.process=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=self.frame_bytes*2,**hidden_subprocess_kwargs())
+        self.process=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=self.frame_bytes*2,**consoleless_subprocess_kwargs())
         self._first=self.process.stdout.read(self.frame_bytes)
         if len(self._first)!=self.frame_bytes:
             detail=self.process.stderr.read(2048).decode("utf-8","replace").strip();self.close();raise ValueError(detail or "FFmpeg produced no complete first frame")
@@ -192,7 +208,7 @@ class FfmpegScaledVideoSource:
             except subprocess.TimeoutExpired:self.process.kill();self.process.wait(2)
 
 
-def open_frame_source(path:Path,loop:bool=True,decode_size:tuple[int,int]|None=None,prefer_scaled_ffmpeg:bool=True,output_fps:float|None=None,decode_cover:bool=True,decoder_backend:str|None=None)->FrameSource:
+def open_frame_source(path:Path,loop:bool=True,decode_size:tuple[int,int]|None=None,prefer_scaled_ffmpeg:bool=True,output_fps:float|None=None,decode_cover:bool|str=True,decoder_backend:str|None=None)->FrameSource:
     suffix=Path(path).suffix.lower()
     if suffix in {".gif",".webp"}:
         source=PillowAnimationSource(path,loop)
@@ -202,11 +218,16 @@ def open_frame_source(path:Path,loop:bool=True,decode_size:tuple[int,int]|None=N
         fallback_reason="scaled FFmpeg path unavailable"
         decoder=(decoder_backend or os.environ.get("ONI_LCD_DECODER","external")).lower()
         if decoder=="pyav":
-            try:return PyAvVideoSource(path,decode_size,loop,cover=decode_cover,hardware_acceleration=None)
+            try:return PyAvVideoSource(path,decode_size,loop,cover=bool(decode_cover),hardware_acceleration=None)
             except Exception as exc:fallback_reason=f"PyAV failed: {type(exc).__name__}: {exc}"
         elif decoder=="opencv":return OpenCvVideoSource(path,loop)
         if prefer_scaled_ffmpeg and decode_size and shutil.which("ffmpeg"):
-            try:return FfmpegScaledVideoSource(path,decode_size,loop,hardware_acceleration=os.environ.get("ONI_LCD_HW_DECODE") or None,output_fps=output_fps)
+            if not os.environ.get("ONI_LCD_HW_DECODE"):
+                # opt-in (ONI_LCD_SHARED_FFMPEG=1): one ffmpeg decodes this file for every LCD playing it; None -> per-LCD path
+                from .shared_ffmpeg import open_shared_source
+                shared=open_shared_source(path,decode_size,output_fps,decode_cover,loop) if decode_cover!="free" else None
+                if shared is not None:return shared
+            try:return FfmpegScaledVideoSource(path,decode_size,loop,hardware_acceleration=os.environ.get("ONI_LCD_HW_DECODE") or None,output_fps=output_fps,cover=decode_cover)
             except Exception as exc:fallback_reason=f"scaled FFmpeg failed: {type(exc).__name__}: {exc}"
         source=OpenCvVideoSource(path,loop);source.backend=f"CPU fallback (OpenCV/FFmpeg; {fallback_reason})";return source
     raise ValueError(f"not animated/video media: {suffix}")
@@ -272,7 +293,7 @@ class FrameScheduler:
             skipped+=1
         return skipped
     def _run(self):
-        due=max(self.clock(),self.start_epoch or 0);timeline_started=due;paused_total=0.0;pause_mark=None;last_pts=-1.0;interval_hint=1/self.target_fps if self.target_fps else 1/30;decode_started=self.clock();delivery_started_at=self.clock()
+        due=max(self.clock(),self.start_epoch or 0);timeline_started=due;paused_total=0.0;pause_mark=None;last_pts=-1.0;interval_hint=1/self.target_fps if self.target_fps else 1/30;next_delivery_pts=0.0;decode_started=self.clock();delivery_started_at=self.clock()
         try:
             while not self._stop.is_set():
                 if self._paused.is_set():
@@ -286,7 +307,7 @@ class FrameScheduler:
                     count=min(120,int((now-due)//interval_hint));skipped=self._skip(count);self.metrics.decoded+=skipped;self.metrics.dropped+=max(skipped,count if getattr(self.source,"sequential_stream",False) else skipped);due=(now if getattr(self.source,"sequential_stream",False) else due+skipped*interval_hint)
                 frame=self._next_frame()
                 if frame is None:break
-                if frame.pts_seconds<last_pts:timeline_started=self.clock();paused_total=0.0
+                if frame.pts_seconds<last_pts:timeline_started=self.clock();paused_total=0.0;next_delivery_pts=0.0
                 timeline_now=max(0.0,self.clock()-timeline_started-paused_total)
                 if getattr(self.source,"sequential_stream",False) and frame.pts_seconds+frame.duration_seconds<timeline_now:
                     # A sequential decoder cannot seek past stale frames for
@@ -305,8 +326,23 @@ class FrameScheduler:
                 last_pts=frame.pts_seconds
                 self.metrics.decoded+=1
                 self.metrics.decode_fps=self.metrics.decoded/max(.001,self.clock()-decode_started)
-                interval=max(frame.duration_seconds,1/self.target_fps) if self.target_fps else frame.duration_seconds
+                # target_fps is an output sampling/capacity hint, never a
+                # playback-speed control.  Advancing the source clock by
+                # max(source_duration, 1/target_fps) made a 60 FPS source run
+                # at half speed on a 30 FPS output.  Transport backpressure
+                # is handled by the bounded latest-frame slots; source time
+                # must always advance by the source frame duration.
+                interval=frame.duration_seconds
                 interval_hint=interval
+                if self.target_fps:
+                    output_interval=1/self.target_fps
+                    if frame.pts_seconds+1e-9<next_delivery_pts:
+                        self.metrics.dropped+=1;due+=interval
+                        try:
+                            if frame.image is not None:frame.image.close()
+                        except Exception:pass
+                        continue
+                    while next_delivery_pts<=frame.pts_seconds+1e-9:next_delivery_pts+=output_interval
                 if self.inline_delivery:
                     delivery_started=time.perf_counter();self.deliver(frame);elapsed_ms=(time.perf_counter()-delivery_started)*1000;self.metrics.delivered+=1;self.metrics.mean_delivery_ms+=(elapsed_ms-self.metrics.mean_delivery_ms)/self.metrics.delivered;self.metrics.actual_fps=self.metrics.delivered/max(.001,self.clock()-delivery_started_at)
                     if self.delivery_durations_ms is not None:self.delivery_durations_ms.append(elapsed_ms)
@@ -397,6 +433,8 @@ class SharedFrameScheduler:
         with self._condition:self._condition.notify_all()
         ok=self.scheduler.stop(timeout);workers=list(self._workers)
         for worker in workers:worker.join(timeout)
-        alive=any(worker.is_alive() for worker in workers);self._workers=[];self._latest={name:None for name in self.consumers};return ok and not alive
+        alive=any(worker.is_alive() for worker in workers);self._workers=[];self._latest={name:None for name in self.consumers}
+        if ok and not alive:self.consumers.clear();self._enabled.clear()
+        return ok and not alive
     @property
     def active_workers(self):return sum(worker.is_alive() for worker in self._workers)+self.scheduler.active_workers

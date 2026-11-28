@@ -36,6 +36,33 @@ def make_theme(theme_id="runtime-theme", *, binding="cpu.usage", graph=False, st
 
 
 class SensorThemeRuntimeTests(unittest.TestCase):
+    def test_shared_snapshot_resolution_is_bounded_fresh_and_reused_across_displays(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue
+        runtime=SensorThemeOutputRuntime(clock=lambda:0)
+        runtime.apply("0416:5408",make_theme("wide"),fps=2);runtime.apply("0416:5302",make_theme("small"),fps=2)
+        definition=SensorDefinition("cpu","HWiNFO","CPU Usage","CPU","%","cpu.usage")
+        first=(SensorValue.now(definition,20),)
+        for device in ("0416:5408","0416:5302"):
+            image=runtime.render_due(device,first,monotonic_now=0);image.close()
+        self.assertEqual(runtime.resolver.cache_misses,1);self.assertGreater(runtime.resolver.cache_hits,0)
+        second=(SensorValue.now(definition,80),)
+        for device in ("0416:5408","0416:5302"):
+            image=runtime.render_due(device,second,monotonic_now=.5);image.close()
+        self.assertEqual(runtime.resolver.resolve("cpu.usage",second).value,80)
+        for index in range(8):runtime.resolver.resolve("cpu.usage",(SensorValue.now(definition,index),))
+        self.assertLessEqual(len(runtime.resolver._snapshot_cache),runtime.resolver.snapshot_cache_size)
+
+    def test_snapshot_cache_preserves_missing_available_and_provider_switches(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue
+        runtime=SensorThemeOutputRuntime(clock=lambda:0);runtime.apply("0416:5408",make_theme(),fps=2)
+        missing=runtime.resolver.resolve("cpu.usage",())
+        hw=(SensorValue.now(SensorDefinition("cpu","HWiNFO","CPU Usage","CPU","%","cpu.usage"),35),)
+        native=(SensorValue.now(SensorDefinition("cpu","Windows Basic","CPU Usage","CPU","%","cpu.usage"),65),)
+        self.assertFalse(missing.available)
+        self.assertEqual(runtime.resolver.resolve("cpu.usage",hw).value,35)
+        self.assertEqual(runtime.resolver.resolve("cpu.usage",native).value,65)
+        self.assertFalse(runtime.resolver.resolve("cpu.usage",()).available)
+
     def test_displays_are_independent_and_render_exact_sizes(self):
         runtime = SensorThemeOutputRuntime(clock=lambda: 0)
         runtime.apply("0416:5408", make_theme("wide"), fps=2)
@@ -82,6 +109,15 @@ class SensorThemeRuntimeTests(unittest.TestCase):
         second = runtime.render_due("0416:5408", {}, monotonic_now=.5, wall_time=datetime(2026, 1, 1, 0, 0, 0, 500000)); second.close()
         self.assertEqual((state.render_count, state.skipped_count), (2, 1))
 
+    def test_overlay_runtime_emits_rgba_with_bounded_opacity(self):
+        runtime=SensorThemeOutputRuntime(clock=lambda:0)
+        state=runtime.apply("0416:5408",make_theme(static=True),fps=2,output_mode=OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value,overlay_opacity=.5)
+        image=runtime.render_due("0416:5408",{},monotonic_now=0)
+        try:
+            self.assertEqual(image.mode,"RGBA");self.assertLessEqual(max(image.getchannel("A").getextrema()),128)
+            self.assertEqual(state.output_mode,OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value)
+        finally:image.close()
+
 
 class SensorThemeOutputIntegrationTests(unittest.TestCase):
     @classmethod
@@ -119,6 +155,17 @@ class SensorThemeOutputIntegrationTests(unittest.TestCase):
             self.assertEqual(window.settings.output_modes["0416:5408"], OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value)
             self.assertEqual((window.left.session, window.right.session), sessions)
 
+    def test_unchanged_sensor_theme_rate_does_not_restart_active_timer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window = self.window(folder)
+            runtime = window._ensure_sensor_theme_runtime()
+            runtime.apply("0416:5408", make_theme("cadence"), fps=2)
+            timer = window.sensor_theme_timer
+            timer.setInterval(500); timer.start()
+            with patch.object(timer, "setInterval", wraps=timer.setInterval) as reset:
+                window._update_sensor_theme_timer()
+            reset.assert_not_called()
+
     def test_sensor_media_publishes_precomposed_overlay_in_one_mode_transition(self):
         with tempfile.TemporaryDirectory() as folder:
             window = self.window(folder); media = Path(folder) / "atomic.png"; Image.new("RGB", (64, 32), "navy").save(media)
@@ -133,6 +180,28 @@ class SensorThemeOutputIntegrationTests(unittest.TestCase):
             self.assertEqual(transitions, [(OutputMode.MEDIA_WITH_SENSOR_OVERLAY, True)])
             self.assertEqual(card.output_ownership.lease().mode, OutputMode.MEDIA_WITH_SENSOR_OVERLAY)
             self.assertEqual(card.path, media)
+
+    def test_new_sensor_theme_overlay_is_atomic_and_reuses_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window=self.window(folder);media=Path(folder)/"theme-overlay.png";Image.new("RGB",(64,32),"navy").save(media)
+            card=window.left;card.load(media);session=card.session;transitions=[];original=window.set_output_mode
+            def transition(device_id,mode,stop_previous=True):
+                transitions.append((OutputMode(mode),card._sensor_overlay is not None));return original(device_id,mode,stop_previous)
+            with patch.object(window,"set_output_mode",side_effect=transition):
+                self.assertTrue(window.apply_sensor_theme_overlay(make_theme("new-overlay"),None,(card.device_id,),2))
+            self.assertEqual(transitions,[(OutputMode.MEDIA_WITH_SENSOR_OVERLAY,True)])
+            self.assertIs(card.session,session);self.assertEqual(window.sensor_theme_runtime.state(card.device_id).theme.id,"new-overlay")
+            self.assertEqual(window.settings.output_modes[card.device_id],OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value)
+
+    def test_overlay_on_playing_animated_media_keeps_the_media_rate(self):
+        # Enabling Sensor + Media on an LCD that is already playing video/GIF must not drop the video to the sensor rate.
+        with tempfile.TemporaryDirectory() as folder:
+            window=self.window(folder);media=Path(folder)/"clip.gif"
+            frames=[Image.new("RGB",(64,32),color) for color in ("navy","teal","purple")];frames[0].save(media,save_all=True,append_images=frames[1:],duration=50,loop=0)
+            card=window.left;card.load(media);card.fps.setCurrentText("30");card.play();QApplication.processEvents()
+            self.assertTrue(window.apply_sensor_theme_overlay(make_theme("video-overlay",static=True),None,(card.device_id,),2))
+            self.assertAlmostEqual(card.session.refresh_interval,1/30,places=4)
+            card.stop()
 
     def test_sensor_media_is_a_visible_first_class_independent_output_mode(self):
         with tempfile.TemporaryDirectory() as folder:

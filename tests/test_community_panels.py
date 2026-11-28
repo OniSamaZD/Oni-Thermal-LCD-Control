@@ -11,6 +11,11 @@ from thermalright_lcd.encoder import reframe_encoded
 from thermalright_lcd.device_connection import build_gui_sender
 from thermalright_lcd.windows_hid import HidInterface
 from thermalright_lcd.windows_serial import SerialCandidate
+from thermalright_lcd.community_activation import CommunityActivationRegistry
+
+
+def approved(stable_id,key):
+    value=CommunityActivationRegistry();value.approve(stable_id,key);return value
 
 
 def beada_response(model=15,size=(1280,480)):
@@ -103,13 +108,13 @@ class CommunityProtocolTests(unittest.TestCase):
     def test_serial_discovery_requires_protocol_response(self):
         reply=b"VMAXB160462*1920S261301227"
         FakeSerial.replies=[reply];FakeSerial.instances=[]
-        displays=discover_community_displays(serial_candidates=[SerialCandidate("COM7","serial-7","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial)
+        displays=discover_community_displays(serial_candidates=[SerialCandidate("COM7","serial-7","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial,activation_registry=approved("serial-7","community:33c3:f101:serial"))
         self.assertEqual(len(displays),1);self.assertTrue(displays[0].connectable);self.assertIn("jonsbo-ds916",displays[0].device_id)
 
     def test_serial_runtime_revalidates_then_sends_through_registered_sender(self):
         reply=b"VMAXB160462*1920S261301227"
         FakeSerial.replies=[reply,reply];FakeSerial.instances=[]
-        display=discover_community_displays(serial_candidates=[SerialCandidate("COM9","serial-9","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial)[0]
+        display=discover_community_displays(serial_candidates=[SerialCandidate("COM9","serial-9","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial,activation_registry=approved("serial-9","community:33c3:f101:serial"))[0]
         sender=build_gui_sender(display.device_id);frame=encode_community(MODELS["jonsbo-ds916"],jpeg=b"\xff\xd8x\xff\xd9")
         self.assertEqual(sender(frame),len(frame.writes[0]));sender.close()
         self.assertEqual(FakeSerial.instances[1].writes[0],b"\xf0\xa5\x5a\x0f")
@@ -117,29 +122,29 @@ class CommunityProtocolTests(unittest.TestCase):
 
     def test_unknown_serial_response_is_fail_closed(self):
         FakeSerial.replies=[b"not a panel"]
-        displays=discover_community_displays(serial_candidates=[SerialCandidate("COM8","serial-8","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial)
+        displays=discover_community_displays(serial_candidates=[SerialCandidate("COM8","serial-8","33c3:f101")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial,activation_registry=approved("serial-8","community:33c3:f101:serial"))
         self.assertFalse(displays[0].connectable);self.assertTrue(displays[0].device_id.startswith("unsupported:"))
 
     def test_hid_discovery_needs_200_handshake(self):
         api=FakeHid();info=HidInterface("hid-1",0x264a,0x2347,1,1025,1025)
-        displays=discover_community_displays(serial_candidates=[],hid_paths=["hid-1"],hid_inspector=lambda p:info,hid_api=api,winusb_candidates=[])
+        displays=discover_community_displays(serial_candidates=[],hid_paths=["hid-1"],hid_inspector=lambda p:info,hid_api=api,winusb_candidates=[],activation_registry=approved("hid-1","community:264a:2347:hid"))
         self.assertTrue(displays[0].connectable);self.assertEqual(len(api.writes),2);self.assertEqual(api.closed,["hid-1"])
 
     def test_beada_discovery_uses_physical_probe(self):
         api=FakeUsb(beada_response())
-        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("beada-1","4e58:1001","path")],winusb_api=api)
+        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("beada-1","4e58:1001","path")],winusb_api=api,activation_registry=approved("beada-1","community:4e58:1001:winusb"))
         self.assertTrue(displays[0].connectable);self.assertIn("beada-15",displays[0].device_id)
         self.assertEqual(len(api.writes),2)
 
     def test_lianli_discovery_requires_real_acknowledgements(self):
         api=FakeUsb(bytes(512))
-        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("lian-1","1cbe:a088","path")],winusb_api=api)
+        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("lian-1","1cbe:a088","path")],winusb_api=api,activation_registry=approved("lian-1","community:1cbe:a088:winusb"))
         self.assertTrue(displays[0].connectable);self.assertIn("lianli-88",displays[0].device_id)
         self.assertEqual(len(api.writes),2)
 
     def test_turzx_unique_usb_pid_routes_to_exact_model_and_sender(self):
         api=FakeUsb(bytes(512))
-        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("turzx-1","1cbe:0046","path")],winusb_api=api)
+        displays=discover_community_displays(serial_candidates=[],hid_paths=[],winusb_candidates=[("turzx-1","1cbe:0046","path")],winusb_api=api,activation_registry=approved("turzx-1","community:1cbe:0046:winusb"))
         self.assertTrue(displays[0].connectable);self.assertIn("turzx-46",displays[0].device_id)
         sender=build_gui_sender(displays[0].device_id);encoded=encode_community(MODELS["turzx-46"],jpeg=b"\xff\xd8x\xff\xd9")
         self.assertEqual(sender(encoded),len(encoded.writes[0]));sender.close()
@@ -153,7 +158,7 @@ class CommunityProtocolTests(unittest.TestCase):
 
     def test_usbpc_discovery_and_frame_route_through_dynamic_session(self):
         FakeSerial.replies=[b"\x02"*6,b"\x02"*6];FakeSerial.instances=[]
-        display=discover_community_displays(serial_candidates=[SerialCandidate("COM11","serial-usbpc","1a86:5722")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial)[0]
+        display=discover_community_displays(serial_candidates=[SerialCandidate("COM11","serial-usbpc","1a86:5722")],hid_paths=[],winusb_candidates=[],serial_factory=FakeSerial,activation_registry=approved("serial-usbpc","community:1a86:5722:serial"))[0]
         self.assertTrue(display.connectable);self.assertIn("usbpc-5",display.device_id)
         pixels=b"\x00\xf8"*(480*800);encoded=encode_community(MODELS["usbpc-5"],pixels=pixels)
         self.assertEqual(encoded.writes[0],usbpc_command(197,0,0,479,799));self.assertTrue(all(len(part)<=480*8*2 for part in encoded.writes[1:]))
@@ -186,7 +191,7 @@ class CommunityProtocolTests(unittest.TestCase):
     def test_ms9132_physical_pair_edid_probe_registers_dynamic_sender(self):
         hid=FakeMsHid(ms9132_edid());usb=FakeUsb(b"")
         displays=discover_community_displays(serial_candidates=[],hid_paths=[],hid_api=hid,
-            winusb_candidates=[("ms-1","345f:9132","bulk-path","hid-path")],winusb_api=usb)
+            winusb_candidates=[("ms-1","345f:9132","bulk-path","hid-path")],winusb_api=usb,activation_registry=approved("ms-1","community:345f:9132:winusb"))
         self.assertEqual(len(displays),1);self.assertTrue(displays[0].connectable);self.assertIn("jonsbo-ds339",displays[0].device_id)
         sender=build_gui_sender(displays[0].device_id)
         pixels=b"\0"*(376*960*3);frame=encode_community(MODELS["jonsbo-ds339"],pixels=pixels)

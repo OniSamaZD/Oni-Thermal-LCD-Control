@@ -20,7 +20,7 @@ except ImportError:HAS_QT=False
 from thermalright_lcd.playback import FrameScheduler,MediaFrame
 from thermalright_lcd.runtime import DisplaySession,LatestFrameQueue
 from thermalright_lcd.media import MediaPipeline
-from thermalright_lcd.subprocess_utils import hidden_subprocess_kwargs
+from thermalright_lcd.subprocess_utils import consoleless_subprocess_kwargs,hidden_subprocess_kwargs
 
 
 class Sender:
@@ -85,6 +85,16 @@ class GuiStabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             a=Path(d)/"a.gif";b=Path(d)/"b.gif";a.write_bytes(b"a");b.write_bytes(b"b");sources=[TrackingSource("red"),TrackingSource("blue")];sender=Sender();card=DisplayCard("test",(1280,480),"0416:5302",hardware_sender=sender);card._deliver_frame=lambda frame:None
             with patch("thermalright_lcd.gui.open_frame_source",side_effect=sources):card.load(a);card.play();first=card.scheduler;card.load(b);self.assertTrue(sources[0].closed);card.play();self.assertIsNot(card.scheduler,first);self.assertEqual(card.scheduler_creations,2);card.stop();self.assertTrue(sources[1].closed)
+    def test_quality_change_with_auto_rate_reopens_source_at_the_new_target(self):
+        # Physical 2026-11-07: PID 5302 stayed at ~30 FPS after Balanced -> Performance during Auto playback because the
+        # running decoder kept sampling at the Balanced target. The Auto target now follows the quality profile.
+        with tempfile.TemporaryDirectory() as d:
+            a=Path(d)/"a.gif";a.write_bytes(b"a");sources=[TrackingSource("red"),TrackingSource("blue")];card=DisplayCard("test",(1280,480),"0416:5302",hardware_sender=Sender());card._deliver_frame=lambda frame:None
+            with patch("thermalright_lcd.gui.open_frame_source",side_effect=sources) as opened:
+                card.fps.setCurrentText("Auto (Recommended)");card.load(a);card.play();first=card.scheduler
+                card.quality_box.setCurrentText("Performance")
+                self.assertIsNot(card.scheduler,first);self.assertTrue(sources[0].closed)
+                self.assertGreaterEqual(opened.call_args.kwargs["output_fps"],40);card.stop()
     def test_two_displays_keep_independent_workers(self):
         with tempfile.TemporaryDirectory() as d:
             a=Path(d)/"a.gif";b=Path(d)/"b.gif";a.write_bytes(b"a");b.write_bytes(b"b");sa,sb=TrackingSource(),TrackingSource("blue");left=DisplayCard("left",(1920,462),"0416:5408",hardware_sender=Sender());right=DisplayCard("right",(1280,480),"0416:5302",hardware_sender=Sender());left._deliver_frame=lambda *args:None;right._deliver_frame=lambda *args:None
@@ -110,6 +120,12 @@ class RuntimeStabilityTests(unittest.TestCase):
     def test_hidden_subprocess_flags_are_scoped(self):
         self.assertEqual(hidden_subprocess_kwargs("posix"),{})
         flags=hidden_subprocess_kwargs("nt");self.assertIn("creationflags",flags);self.assertIn("startupinfo",flags);self.assertNotEqual(flags["creationflags"],0)
+    def test_ffmpeg_pipe_helper_runs_without_a_console_host(self):
+        import subprocess
+        self.assertEqual(consoleless_subprocess_kwargs("posix"),{})
+        if hasattr(subprocess,"DETACHED_PROCESS"):
+            flags=consoleless_subprocess_kwargs("nt");self.assertEqual(flags["creationflags"],subprocess.DETACHED_PROCESS);self.assertIn("startupinfo",flags)
+            self.assertEqual(hidden_subprocess_kwargs("nt")["creationflags"],subprocess.CREATE_NO_WINDOW,"other helpers keep CREATE_NO_WINDOW")
 
 
 if __name__=="__main__":unittest.main()

@@ -13,6 +13,7 @@ class DisplayProfile:
     desired_playback_state:str=""
     output_mode:str="media";sensor_template:str="";preview_scale:int=100;media_type:str=""
     media_by_type:dict[str,str]=field(default_factory=dict)
+    sensor_theme_id:str="";sensor_theme_fps:int=2;theme_overlay_opacity:float=1.0
 
 @dataclass
 class AppSettings:
@@ -20,13 +21,19 @@ class AppSettings:
     minimize_to_tray:bool=False;restore_previous_media:bool=True;auto_reconnect:bool=True
     remember_window_position:bool=True;default_fps:str="Auto";default_display_mode:str="Fit";stale_frame_dropping:bool=True;resume_playback:bool=True
     hardware_decode:bool=False
+    effects_enabled:bool=True
+    theme_name:str="ONI Blue"
+    celestial_motion:str=""   # "" = automatic (Windows animation setting); else Full Cinematic / Balanced / Reduced Motion / Off
     performance_mode:str="Normal";sensor_interval_ms:int=500
     last_media_directory:str=""
     media_library:list[str]=field(default_factory=list)
     sensor_favorites:list[str]=field(default_factory=list)
     recent_sensors:list[str]=field(default_factory=list)
+    sensor_theme_favorites:list[str]=field(default_factory=list)
+    recent_sensor_themes:list[str]=field(default_factory=list)
     monitor_layouts:dict[str,dict[str,dict]]=field(default_factory=dict)
     monitor_layout_library:dict[str,dict[str,dict]]=field(default_factory=dict)
+    monitor_theme_bindings:dict[str,dict[str,str]]=field(default_factory=dict)
     designer_geometry:list[int]=field(default_factory=list)
     window_geometry:list[int]=field(default_factory=list)
     window_maximized:bool=False
@@ -44,6 +51,7 @@ class AppSettings:
     monitor_templates:dict[str,str]=field(default_factory=dict)
     sensor_theme_ids:dict[str,str]=field(default_factory=dict)
     sensor_theme_fps:dict[str,int]=field(default_factory=lambda:{"0416:5408":2,"0416:5302":2})
+    sensor_theme_overlay_opacity:dict[str,float]=field(default_factory=dict)
     profiles:dict[str,dict[str,DisplayProfile]]=field(default_factory=lambda:{"Default":{"0416:5408":DisplayProfile(),"0416:5302":DisplayProfile()}})
 
 class SettingsStore:
@@ -63,7 +71,10 @@ class SettingsStore:
         known={k:raw.get(k,getattr(AppSettings(),k)) for k in (
             "start_minimized","close_to_tray","close_button_behavior","start_with_windows","minimize_to_tray",
             "restore_previous_media","auto_reconnect","remember_window_position","default_fps","default_display_mode","stale_frame_dropping",
-            "resume_playback","hardware_decode","performance_mode","sensor_interval_ms","last_media_directory","media_library","sensor_favorites","recent_sensors","monitor_layouts","monitor_layout_library","designer_geometry","window_geometry","window_maximized","sidebar_expanded","display_layout","display_order","splitter_sizes","preview_scales","advanced_expanded","active_profile","display_sync","unified_sync_view","link_brightness","output_modes","monitor_templates","sensor_theme_ids","sensor_theme_fps")}
+            "resume_playback","hardware_decode","effects_enabled","theme_name","celestial_motion","performance_mode","sensor_interval_ms","last_media_directory","media_library","sensor_favorites","recent_sensors","sensor_theme_favorites","recent_sensor_themes","monitor_layouts","monitor_layout_library","monitor_theme_bindings","designer_geometry","window_geometry","window_maximized","sidebar_expanded","display_layout","display_order","splitter_sizes","preview_scales","advanced_expanded","active_profile","display_sync","unified_sync_view","link_brightness","output_modes","monitor_templates","sensor_theme_ids","sensor_theme_fps","sensor_theme_overlay_opacity")}
+        from .themes import normalize_theme_name
+        known["theme_name"]=normalize_theme_name(known["theme_name"])
+        if known["celestial_motion"] not in {"","Full Cinematic","Balanced","Reduced Motion","Off"}:known["celestial_motion"]=""
         if known["display_layout"] not in {"side_by_side","stacked"}:known["display_layout"]="stacked"
         if not isinstance(known["display_order"],list) or not all(isinstance(item,str) for item in known["display_order"]):known["display_order"]=[]
         # Old builds persisted the former false-by-default checkbox even when

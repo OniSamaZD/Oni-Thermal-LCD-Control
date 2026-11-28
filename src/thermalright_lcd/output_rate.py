@@ -38,6 +38,8 @@ def resolve_output_rate(label: str, device_id: str, *, animated: bool,
     periodic resend deadline; a changed generation is sent immediately.
     """
     normalized = str(label or "Automatic").strip()
+    if normalized.casefold().endswith(" fps"):   # "1 FPS" / "2 FPS" low-rate video targets
+        normalized = normalized[:-4].strip()
     folded = normalized.casefold()
     # Profiles written before 2026-09-01 may contain the retired 0.2 row.
     # Keep loading them, but normalize to the supported low-rate replacement.

@@ -58,6 +58,13 @@ class SensorValue:
     @property
     def unit(self) -> str: return self.definition.unit
 
+    def is_stale(self, *, now: float | None = None, max_age_seconds: float = 5.0) -> bool:
+        current = time.time() if now is None else float(now)
+        return current - float(self.timestamp) > max(0.1, float(max_age_seconds))
+
+    def is_usable(self, *, now: float | None = None, max_age_seconds: float = 5.0) -> bool:
+        return self.valid and self.value is not None and not self.is_stale(now=now, max_age_seconds=max_age_seconds)
+
 
 def _normalise_key(*parts: str) -> str:
     return ".".join("".join(c.lower() for c in part if c.isalnum()) for part in parts)

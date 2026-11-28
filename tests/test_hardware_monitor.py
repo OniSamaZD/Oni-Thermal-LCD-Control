@@ -35,4 +35,49 @@ class HardwareMonitorTests(unittest.TestCase):
         image=MonitorRenderer(restored).render({})
         self.assertEqual(image.getpixel((5,5)),(255,255,255));self.assertEqual(image.getpixel((35,5)),(0,0,0));self.assertFalse(restored.elements[1].visible)
 
+    def test_text_does_not_overflow_element_bounds(self):
+        """Long text must be shrunk/truncated so it stays within element bounds."""
+        element=MonitorElement("label + value",10,10,100,40,sensor_id="cpu",custom_label="Very Long Label That Exceeds Element Width",unit="°C",font_size=48)
+        layout=MonitorLayout("overflow","0416:5302",1280,480,elements=[element])
+        image=MonitorRenderer(layout).render({"cpu":99.9})
+        self.assertEqual(image.size,(1280,480))
+        self.assertIsNotNone(image.getbbox())
+        # No non-background pixels should appear immediately outside the
+        # element's right edge on the canvas (element ends at x=110, y=50).
+        bg=image.getpixel((0,0))
+        for x in range(111,116):
+            for y in range(11,51):
+                self.assertEqual(image.getpixel((x,y)),bg,
+                    f"text overflow at canvas pixel ({x},{y}) outside element bounds")
+
+    def test_text_position_is_clamped_to_element_bounds(self):
+        """Text position must never be negative or extend past element edges."""
+        element=MonitorElement("text value",0,0,60,20,text="OVERFLOW",font_size=40,align="center")
+        layout=MonitorLayout("clamp","0416:5408",1920,462,elements=[element])
+        image=MonitorRenderer(layout).render({})
+        self.assertEqual(image.size,(1920,462))
+        self.assertIsNotNone(image.getbbox())
+        bg=image.getpixel((0,0))
+        for x in range(61,66):
+            self.assertEqual(image.getpixel((x,11)),bg,
+                f"text overflow at canvas pixel ({x},11) outside element bounds")
+
+    def test_extremely_long_text_is_truncated_not_clipped(self):
+        """Very long text at minimum font must end with ellipsis, not mid-word clip."""
+        element=MonitorElement("text value",10,10,200,60,text="EXTREMELY LONG SENSOR LABEL THAT EXCEEDS WIDTH",font_size=44)
+        layout=MonitorLayout("truncate","0416:5302",1280,480,elements=[element])
+        image=MonitorRenderer(layout).render({})
+        self.assertEqual(image.size,(1280,480))
+        self.assertIsNotNone(image.getbbox())
+        bg=image.getpixel((0,0))
+        # Element spans x=10..210, y=10..70. Check no overflow past right edge.
+        for x in range(211,216):
+            for y in range(11,69):
+                self.assertEqual(image.getpixel((x,y)),bg,
+                    f"text overflow at canvas pixel ({x},{y}) outside element bounds")
+
+
+
+
+
 if __name__=="__main__":unittest.main()

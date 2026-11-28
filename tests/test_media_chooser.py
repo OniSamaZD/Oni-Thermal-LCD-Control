@@ -7,7 +7,7 @@ from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication
 
 from thermalright_lcd.device_connection import DisabledHardwareSender
-from thermalright_lcd.gui import DisplayCard,MainWindow,MEDIA,media_dialog_start_directory
+from thermalright_lcd.gui import DisplayCard,MainWindow,MEDIA,MediaLibraryDialog,media_dialog_start_directory
 from thermalright_lcd.media_types import MediaKind,media_filter
 from thermalright_lcd.settings import AppSettings,SettingsStore
 
@@ -71,6 +71,15 @@ class MediaChooserTests(unittest.TestCase):
     def test_supported_filter_extensions_are_unchanged(self):
         for extension in ("*.jpg","*.jpeg","*.png","*.webp","*.gif","*.mp4","*.webm","*.mkv","*.mov","*.avi","*.m4v"):
             self.assertIn(extension,MEDIA)
+
+    def test_library_dialog_uses_safe_folder_and_only_remembers_valid_media(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings=AppSettings(last_media_directory=d);dialog=MediaLibraryDialog(settings)
+            with patch("thermalright_lcd.gui.QFileDialog.getOpenFileNames",return_value=(["C:/bad.exe"],MEDIA)) as chooser:dialog.add_media()
+            self.assertEqual(chooser.call_args.args[2],d);self.assertEqual(settings.last_media_directory,d);self.assertEqual(settings.media_library,[])
+            image=Path(d)/"valid.png";image.write_bytes(b"fixture")
+            with patch("thermalright_lcd.gui.detect_media_kind",return_value=MediaKind.PHOTO),patch("thermalright_lcd.gui.QFileDialog.getOpenFileNames",return_value=([str(image)],MEDIA)):dialog.add_media()
+            self.assertEqual(settings.last_media_directory,str(image.parent));self.assertEqual(settings.media_library,[str(image)]);dialog.close()
 
 
 if __name__=="__main__":unittest.main()

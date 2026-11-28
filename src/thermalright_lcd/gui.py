@@ -10,9 +10,12 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, 
     QDialogButtonBox, QListWidget, QListWidgetItem, QAbstractItemView, QTabWidget, QScrollArea,
     QSystemTrayIcon, QMenu, QInputDialog, QStackedWidget, QSizePolicy, QLineEdit, QSpinBox, QDoubleSpinBox,
     QSlider, QToolButton, QBoxLayout, QSplitter, QButtonGroup, QGroupBox, QGridLayout, QLayout)
-from .media import cache_overlay, render_static, render_image, FitMode, MediaPipeline, QUALITY_PROFILES
+from . import __version__
+from .media import cache_overlay, render_static, render_image, FitMode, MediaPipeline, QUALITY_PROFILES, ZOOM_MIN, ZOOM_MAX, transform_active
 from .playback import open_frame_source, FrameScheduler, SharedFrameScheduler
 from .settings import SettingsStore, AppSettings, DisplayProfile
+from .interaction_effects import apply_interaction_effects
+from .themes import normalize_theme_name, theme_tokens
 from .conflicts import thermalright_processes
 from .runtime import DisplaySession, SessionState
 from .output_rate import RATE_LABELS, resolve_output_rate
@@ -29,6 +32,8 @@ from .sensors import Aida64Provider, AfterburnerProvider, CachedSensorService, H
 from .sync import DisplaySyncController
 from .theme_package import export_theme, import_theme, merge_theme
 from .sensor_theme_editor import SensorThemeEditorPage
+from . import theme_media
+from .sensor_theme import media_background_kind
 from .sensor_theme_runtime import SENSOR_THEME_FPS, SensorThemeOutputRuntime
 from .sensor_theme_store import SensorThemeStore
 from .profile_package import Compatibility, export_profile, import_profile, safe_filename
@@ -38,13 +43,25 @@ from .media_types import MediaKind, detect_media_kind, media_filter
 from .device_discovery import DiscoveredDisplay, DisplayLifecycle, discover_supported_displays, simulated_reviewed_displays
 from .devices.registry import DEVICES, device_definition
 from .devices.catalog import catalog_models
+from .supported_displays import LiveDisplayState, catalog_live_states, filter_catalog_states, match_catalog_model
+from .preview_layout import PhysicalPreviewSpec, balanced_workspace_preview_sizes, physical_preview_sizes
+from .physical_display import geometry_status_text, profile_for_catalog_model
+from .help_add_display import HelpAddDisplayDialog
 from .oni_pages import (
     OniDiagnosticsPage, OniHardwareMonitorPage, OniHomePage, OniMediaLibraryPage,
     OniPerformancePage, OniProfilesPage, OniSensorThemesWorkspace, OniSettingsPage, scroll_page,
 )
 
 MEDIA = media_filter()
-VIDEO_RATE_LABELS = ("Auto (Recommended)", "10", "15", "20", "24", "25", "30", "40", "50", "60")
+# Physically verified targets only (docs/physical-fps-profiles-20261106.md); per-panel limits are applied by fps_profiles.
+# "1 FPS"/"2 FPS" are new low-rate video targets, distinct from the legacy "1"/"2" static-rate labels (still loaded as Auto).
+VIDEO_RATE_LABELS = ("Auto (Recommended)", "1 FPS", "2 FPS", "10", "15", "20", "24", "30", "40", "50")
+
+def _active_theme_tokens():
+    app=QApplication.instance();return theme_tokens(app.property("oniThemeName") if app is not None else "ONI Blue")
+
+def _theme_color(value: str, alpha: int = 255) -> QColor:
+    color=QColor(value);color.setAlpha(alpha);return color
 
 def _unsafe_media_directory(path: Path) -> bool:
     try:
@@ -76,27 +93,40 @@ def bundled_path(relative: str) -> Path:
 
 
 class AtmosphericShell(QWidget):
-    """Static, resolution-independent Oni atmosphere behind the application."""
+    """Static, resolution-independent Oni atmosphere behind the application.
+
+    Performance (2026-11-10): the atmosphere is rendered once per (size, scale, theme colours) into a pixmap; a paint
+    event then only copies the exposed rectangle. Before, every scroll step of a translucent page re-ran four
+    full-window radial gradients and four curves in Python (~6.9 ms per paint at 2560x1440, holding the GIL)."""
     def paintEvent(self, event):
-        painter = QPainter(self); painter.setRenderHint(QPainter.Antialiasing)
+        tokens=_active_theme_tokens(); ratio=self.devicePixelRatioF()
+        key=(self.width(), self.height(), ratio, tuple(getattr(tokens, name) for name in ("app_background","surface","accent","focus","accent_hover","accent_pressed")))
+        if getattr(self, "_atmosphere_key", None) != key:
+            canvas=QPixmap(max(1, round(self.width()*ratio)), max(1, round(self.height()*ratio))); canvas.setDevicePixelRatio(ratio); canvas.fill(Qt.transparent)
+            self._render_atmosphere(QPainter(canvas), tokens); self._atmosphere_key=key; self._atmosphere=canvas
+        exposed=QRectF(event.rect()); painter=QPainter(self)
+        painter.drawPixmap(exposed, self._atmosphere, QRectF(exposed.x()*ratio, exposed.y()*ratio, exposed.width()*ratio, exposed.height()*ratio)); painter.end()
+
+    def _render_atmosphere(self, painter, tokens):
+        painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect())
         foundation = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        foundation.setColorAt(0.0, QColor("#030712")); foundation.setColorAt(.48, QColor("#070a18")); foundation.setColorAt(1.0, QColor("#040611"))
+        foundation.setColorAt(0.0, _theme_color(tokens.app_background)); foundation.setColorAt(.48, _theme_color(tokens.surface)); foundation.setColorAt(1.0, _theme_color(tokens.app_background))
         painter.fillRect(rect, foundation)
         for x, y, radius, inner, outer in (
-            (.08, .34, .47, QColor(25, 113, 175, 43), QColor(3, 8, 19, 0)),
-            (.55, .03, .42, QColor(100, 47, 190, 38), QColor(6, 7, 18, 0)),
-            (.92, .62, .39, QColor(27, 112, 157, 28), QColor(4, 7, 16, 0)),
-            (.48, .92, .32, QColor(74, 34, 145, 22), QColor(5, 6, 15, 0)),
+            (.08, .34, .47, _theme_color(tokens.accent,43), _theme_color(tokens.app_background,0)),
+            (.55, .03, .42, _theme_color(tokens.focus,38), _theme_color(tokens.app_background,0)),
+            (.92, .62, .39, _theme_color(tokens.accent_hover,28), _theme_color(tokens.app_background,0)),
+            (.48, .92, .32, _theme_color(tokens.accent_pressed,22), _theme_color(tokens.app_background,0)),
         ):
             glow = QRadialGradient(rect.width()*x, rect.height()*y, max(rect.width(), rect.height())*radius)
             glow.setColorAt(0, inner); glow.setColorAt(1, outer); painter.fillRect(rect, glow)
-        painter.setPen(QPen(QColor(74, 106, 191, 15), 1))
+        painter.setPen(QPen(_theme_color(tokens.focus,15), 1))
         for start, end in ((.08,.48),(.27,.70),(.51,.91),(.69,1.06)):
             path=QPainterPath(); path.moveTo(rect.width()*start,-20); path.cubicTo(rect.width()*(start+.10),rect.height()*.28,rect.width()*(end-.16),rect.height()*.64,rect.width()*end,rect.height()+20); painter.drawPath(path)
         painter.setPen(Qt.NoPen)
         for px, py, size in ((.13,.18,2.0),(.22,.76,1.5),(.39,.12,1.4),(.62,.31,1.8),(.73,.83,1.3),(.87,.17,1.5),(.94,.71,1.8)):
-            painter.setBrush(QColor(111, 176, 255, 26)); painter.drawEllipse(QRectF(rect.width()*px,rect.height()*py,size,size))
+            painter.setBrush(_theme_color(tokens.focus,26)); painter.drawEllipse(QRectF(rect.width()*px,rect.height()*py,size,size))
         painter.end()
 
 
@@ -128,9 +158,9 @@ class OniNavigationButton(QPushButton):
 
     def paintEvent(self, event):
         painter=QPainter(self); painter.setRenderHint(QPainter.Antialiasing); painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        bounds=QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5); radius=10.0
+        bounds=QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5); radius=10.0;tokens=_active_theme_tokens()
         base=QPainterPath(); base.addRoundedRect(bounds,radius,radius); painter.setClipPath(base)
-        painter.fillPath(base,QColor("#0b101c"))
+        painter.fillPath(base,_theme_color(tokens.surface))
         compact=self.width()<100
         if not compact and not self._art.isNull():
             art_left=max(126,self.width()*.40); art_target=QRectF(art_left,0,self.width()-art_left,self.height())
@@ -139,86 +169,137 @@ class OniNavigationButton(QPushButton):
             painter.setOpacity(.94 if self.isChecked() else .82); painter.drawPixmap(art_target,scaled,source); painter.setOpacity(1)
         shade=QLinearGradient(bounds.left(),0,bounds.right(),0)
         if self.isChecked():
-            shade.setColorAt(0,QColor(62,67,236,246)); shade.setColorAt(.40,QColor(54,53,188,220)); shade.setColorAt(.68,QColor(18,26,72,82)); shade.setColorAt(1,QColor(5,10,24,20))
+            shade.setColorAt(0,_theme_color(tokens.accent,246)); shade.setColorAt(.40,_theme_color(tokens.accent_pressed,220)); shade.setColorAt(.68,_theme_color(tokens.accent_subtle,82)); shade.setColorAt(1,_theme_color(tokens.app_background,20))
         elif self.underMouse():
-            shade.setColorAt(0,QColor(18,25,49,248)); shade.setColorAt(.44,QColor(18,27,55,205)); shade.setColorAt(.73,QColor(8,13,29,58)); shade.setColorAt(1,QColor(4,7,17,18))
+            shade.setColorAt(0,_theme_color(tokens.surface_hover,248)); shade.setColorAt(.44,_theme_color(tokens.surface_elevated,205)); shade.setColorAt(.73,_theme_color(tokens.surface,58)); shade.setColorAt(1,_theme_color(tokens.app_background,18))
         else:
-            shade.setColorAt(0,QColor(8,13,25,252)); shade.setColorAt(.44,QColor(11,17,32,216)); shade.setColorAt(.73,QColor(6,10,22,52)); shade.setColorAt(1,QColor(3,6,15,12))
+            shade.setColorAt(0,_theme_color(tokens.app_background,252)); shade.setColorAt(.44,_theme_color(tokens.surface,216)); shade.setColorAt(.73,_theme_color(tokens.app_background,52)); shade.setColorAt(1,_theme_color(tokens.app_background,12))
         painter.fillRect(bounds,shade); painter.setClipping(False)
         if self.isChecked():
-            painter.setPen(QPen(QColor(74,93,255,72),5)); painter.drawPath(base)
-        painter.setPen(QPen(QColor("#8178ff") if self.isChecked() else QColor("#29334a"),1.25)); painter.drawPath(base)
-        icon_box=QRectF((self.width()-42)/2 if compact else 12,16,42,42); icon_grad=QLinearGradient(icon_box.topLeft(),icon_box.bottomRight()); icon_grad.setColorAt(0,QColor("#55dfff")); icon_grad.setColorAt(.52,QColor("#397fe7")); icon_grad.setColorAt(1,QColor("#7449e8")); painter.setBrush(icon_grad); painter.setPen(QPen(QColor(161,232,255,115),1)); painter.drawRoundedRect(icon_box,8,8)
+            painter.setPen(QPen(_theme_color(tokens.focus,72),5)); painter.drawPath(base)
+        painter.setPen(QPen(_theme_color(tokens.focus if self.isChecked() else tokens.border_subtle),1.25)); painter.drawPath(base)
+        icon_box=QRectF((self.width()-42)/2 if compact else 12,16,42,42); icon_grad=QLinearGradient(icon_box.topLeft(),icon_box.bottomRight()); icon_grad.setColorAt(0,_theme_color(tokens.focus)); icon_grad.setColorAt(.52,_theme_color(tokens.accent_hover)); icon_grad.setColorAt(1,_theme_color(tokens.accent)); painter.setBrush(icon_grad); painter.setPen(QPen(_theme_color(tokens.focus,115),1)); painter.drawRoundedRect(icon_box,8,8)
         if not self._icon_art.isNull():
             icon_pixmap=self._icon_art.scaled(28,28,Qt.KeepAspectRatio,Qt.SmoothTransformation)
             painter.drawPixmap(QRectF(icon_box.center().x()-14,icon_box.center().y()-14,28,28),icon_pixmap,QRectF(icon_pixmap.rect()))
         else:
-            painter.setPen(QColor("#ffffff")); font=QFont("Segoe UI Symbol",16,QFont.DemiBold); painter.setFont(font); painter.drawText(icon_box,Qt.AlignCenter,self._icon)
+            painter.setPen(_theme_color(tokens.text_primary)); font=QFont("Segoe UI Symbol",16,QFont.DemiBold); painter.setFont(font); painter.drawText(icon_box,Qt.AlignCenter,self._icon)
         if not compact:
-            text_width=max(110,self.width()-78); painter.setPen(QColor("#ffffff") if self.isChecked() else QColor("#f4f5fb")); painter.setFont(QFont("Segoe UI Variable",11,QFont.DemiBold)); painter.drawText(QRectF(66,12,text_width,27),Qt.AlignLeft|Qt.AlignVCenter,self._title)
-            painter.setPen(QColor("#d3d6ed") if self.isChecked() else QColor("#aeb6c9")); painter.setFont(QFont("Segoe UI Variable",8)); painter.drawText(QRectF(66,38,text_width,21),Qt.AlignLeft|Qt.AlignVCenter,self._subtitle)
+            text_width=max(110,self.width()-78); painter.setPen(_theme_color(tokens.text_primary)); painter.setFont(QFont("Segoe UI Variable",11,QFont.DemiBold)); painter.drawText(QRectF(66,12,text_width,27),Qt.AlignLeft|Qt.AlignVCenter,self._title)
+            painter.setPen(_theme_color(tokens.text_secondary if self.isChecked() else tokens.text_muted)); painter.setFont(QFont("Segoe UI Variable",8)); painter.drawText(QRectF(66,38,text_width,21),Qt.AlignLeft|Qt.AlignVCenter,self._subtitle)
         painter.end()
 
 
 class SupportedDisplaysDialog(QDialog):
-    """Searchable authoritative support catalog; it never discovers devices."""
-    def __init__(self,parent=None):
-        super().__init__(parent);self.setWindowTitle("Supported Displays");self.resize(980,680);self.setObjectName("supportedDisplaysDialog")
+    """Support catalog enriched by a read-only snapshot of existing runtimes."""
+    def __init__(self,parent=None,live_state_provider=None):
+        super().__init__(parent);self.setAttribute(Qt.WA_DeleteOnClose,True);self.setWindowTitle("Supported Displays");self.resize(980,680);self.setObjectName("supportedDisplaysDialog")
+        self.live_state_provider=live_state_provider or (lambda:())
         outer=QVBoxLayout(self);outer.setContentsMargins(20,18,20,18);outer.setSpacing(12)
-        title=QLabel("Supported Displays");title.setObjectName("pageTitle");subtitle=QLabel("Browse hardware Oni knows about. This catalog does not represent connected devices.");subtitle.setObjectName("pageSubtitle");outer.addWidget(title);outer.addWidget(subtitle)
-        self.search=QLineEdit();self.search.setPlaceholderText("Search manufacturer, model, VID:PID or protocol…");self.search.setClearButtonEnabled(True);outer.addWidget(self.search)
+        title=QLabel("Supported Displays");title.setObjectName("pageTitle");subtitle=QLabel("Hardware support and live state are independent: connection never changes verification status.");subtitle.setObjectName("pageSubtitle");outer.addWidget(title);outer.addWidget(subtitle)
+        self.summary=QLabel();self.summary.setObjectName("diagnosticSummary");outer.addWidget(self.summary)
+        filters=QHBoxLayout();self.search=QLineEdit();self.search.setPlaceholderText("Search model, manufacturer, VID:PID or protocol…");self.search.setClearButtonEnabled(True);self.status_filter=QComboBox();self.status_filter.addItems(("All","Verified","Experimental","Unsupported / Incomplete"));self.connected_only=QCheckBox("Connected only");filters.addWidget(self.search,1);filters.addWidget(self.status_filter);filters.addWidget(self.connected_only);outer.addLayout(filters)
         body=QSplitter(Qt.Horizontal);self.brands=QListWidget();self.brands.setMinimumWidth(210);self.models=QListWidget();self.models.setSpacing(6);self.models.setWordWrap(True);self.details=QLabel();self.details.setWordWrap(True);self.details.setAlignment(Qt.AlignTop|Qt.AlignLeft);self.details.setObjectName("diagnosticSummary");self.details.setMinimumWidth(280)
         body.addWidget(self.brands);body.addWidget(self.models);body.addWidget(self.details);body.setStretchFactor(1,2);body.setStretchFactor(2,2);outer.addWidget(body,1)
-        buttons=QDialogButtonBox(QDialogButtonBox.Close);buttons.rejected.connect(self.accept);outer.addWidget(buttons)
-        self.search.textChanged.connect(self._rebuild);self.brands.currentTextChanged.connect(self._rebuild_models);self.models.currentItemChanged.connect(self._show_details);self._rebuild()
+        buttons=QDialogButtonBox(QDialogButtonBox.Close);help_add=buttons.addButton("Help Add My Display",QDialogButtonBox.ActionRole);help_add.setObjectName("primaryButton");help_add.setToolTip("Safely scan a USB display and create a privacy-safe support package");help_add.setAccessibleName("Help add an unsupported display to ONI");help_add.clicked.connect(self.open_help_add_display);buttons.rejected.connect(self.accept);outer.addWidget(buttons)
+        self.search.textChanged.connect(self._rebuild);self.status_filter.currentTextChanged.connect(self._rebuild);self.connected_only.toggled.connect(self._rebuild);self.brands.currentTextChanged.connect(self._rebuild_models);self.models.currentItemChanged.connect(self._show_details)
+        self.live_timer=QTimer(self);self.live_timer.setInterval(500);self.live_timer.timeout.connect(self.refresh_live_state);self.live_timer.start();self.refresh_live_state()
+
+    def closeEvent(self,event):
+        self.live_timer.stop();super().closeEvent(event)
+
+    def open_help_add_display(self):
+        resolved=tuple(self.live_state_provider() or ())
+        (HelpAddDisplayDialog(self,resolved_identities=resolved) if resolved else HelpAddDisplayDialog(self)).exec()
 
     def _matches(self,item,query):
         return not query or query in " ".join((item.manufacturer,item.family,item.model,*item.identifiers,item.connection_type,item.key)).casefold()
 
+    def refresh_live_state(self):
+        snapshot=tuple(self.live_state_provider() or ());signature=tuple((item.stable_id,item.device_id,item.model,item.connected,item.active,item.catalog_key) for item in snapshot)
+        if signature==getattr(self,"_live_signature",None):return
+        self._live_signature=signature;self._live=snapshot;self._rows=catalog_live_states(catalog_models(),snapshot);self._rebuild()
+
     def _rebuild(self):
-        query=self.search.text().strip().casefold();current=self.brands.currentItem().text() if self.brands.currentItem() else "All manufacturers";manufacturers=sorted({item.manufacturer for item in catalog_models() if self._matches(item,query)})
+        rows=getattr(self,"_rows",catalog_live_states(catalog_models(),()));query=self.search.text().strip().casefold();status=self.status_filter.currentText();connected=self.connected_only.isChecked();filtered=filter_catalog_states(rows,query,status,connected);current=self.brands.currentItem().text() if self.brands.currentItem() else "All manufacturers";manufacturers=sorted({row.model.manufacturer for row in filtered})
+        totals={name:sum(item.status==name for item in catalog_models()) for name in ("Verified","Experimental","Unsupported / Incomplete")};live=getattr(self,"_live",());connected_count=sum(item.connected for item in live);active_count=sum(item.connected and item.active for item in live);matched_ids={item.stable_id for item in live if any(match_catalog_model(row.model,item) for row in rows)};unmatched=max(0,connected_count-len(matched_ids))
+        self.summary.setText(f"CONNECTED  {connected_count}    ·    ACTIVE  {active_count}    ·    Verified {totals['Verified']}    ·    Experimental {totals['Experimental']}    ·    Incomplete {totals['Unsupported / Incomplete']}"+(f"    ·    Unmatched {unmatched}" if unmatched else ""))
         self.brands.blockSignals(True);self.brands.clear();self.brands.addItem("All manufacturers");self.brands.addItems(manufacturers);matches=self.brands.findItems(current,Qt.MatchExactly);self.brands.setCurrentItem(matches[0] if matches else self.brands.item(0));self.brands.blockSignals(False);self._rebuild_models()
 
     def _rebuild_models(self):
-        query=self.search.text().strip().casefold();brand=self.brands.currentItem().text() if self.brands.currentItem() else "All manufacturers";self.models.clear()
-        for model in catalog_models():
-            if not self._matches(model,query) or (brand!="All manufacturers" and model.manufacturer!=brand):continue
-            row=QListWidgetItem(f"{model.model}\n{model.manufacturer}  ·  {model.status}");row.setData(Qt.UserRole,model);row.setToolTip(model.notes);self.models.addItem(row)
+        query=self.search.text().strip();brand=self.brands.currentItem().text() if self.brands.currentItem() else "All manufacturers";self.models.clear();rows=filter_catalog_states(getattr(self,"_rows",()),query,self.status_filter.currentText(),self.connected_only.isChecked())
+        rows=tuple(sorted(rows,key=lambda row:(not row.active,not row.connected,row.model.manufacturer.casefold(),row.model.model.casefold())))
+        for state in rows:
+            model=state.model
+            if brand!="All manufacturers" and model.manufacturer!=brand:continue
+            live=("  ·  ACTIVE" if state.active else "  ·  CONNECTED" if state.connected else "")
+            row=QListWidgetItem(f"{model.model}\n{model.manufacturer}  ·  {model.status}{live}");row.setData(Qt.UserRole,state);row.setToolTip(model.notes);row.setSizeHint(QSize(0,56))
+            tokens=_active_theme_tokens()
+            if state.active:row.setBackground(_theme_color(tokens.accent_subtle));row.setForeground(_theme_color(tokens.focus))
+            elif state.connected:row.setBackground(_theme_color(tokens.surface_hover));row.setForeground(_theme_color(tokens.text_secondary))
+            self.models.addItem(row)
         if self.models.count():self.models.setCurrentRow(0)
         else:self.details.setText("No supported display matches this search.")
 
     def _show_details(self,current,_previous=None):
         if current is None:return
-        model=current.data(Qt.UserRole);resolutions=", ".join(f"{w} × {h}" for w,h in model.resolutions) or "Model dependent";ids=", ".join(model.identifiers) or "Model-specific identity"
+        state=current.data(Qt.UserRole);model=state.model;resolutions=", ".join(f"{w} × {h}" for w,h in model.resolutions) or "Model dependent";ids=", ".join(model.identifiers) or "Model-specific identity";live="ACTIVE · CONNECTED" if state.active else "CONNECTED" if state.connected else "Not currently detected"
         explanation=("Physically validated by the ONI project." if model.status=="Verified" else "Experimental Support\n\nEnd-to-end display output is implemented, but this physical model has not yet been validated by the ONI project." if model.status=="Experimental" else "Output support is currently incomplete for this device. ONI will not send display frames until a safe implementation is available.")
+        from .community_activation import capability_for_model,RuntimeEligibility
+        capability=capability_for_model(model.key);eligibility=capability.eligibility if capability else RuntimeEligibility.UNSUPPORTED
+        runtime_state=("Verified runtime" if eligibility is RuntimeEligibility.VERIFIED else "Experimental available — explicit confirmation required" if eligibility is RuntimeEligibility.EXPERIMENTAL_OPT_IN else "Catalog only — output unavailable" if eligibility is RuntimeEligibility.CATALOG_ONLY else "Unsupported — output unavailable")
+        runtime_reason=f"\nRuntime capability\n{runtime_state}\n{capability.discriminator if capability else model.notes}"
         family_note=f"\nDevice family\n{model.family}" if model.family_level or model.family!=model.model else ""
-        self.details.setText(f"{model.status.upper()}\n\n{model.model}\n{model.manufacturer}{family_note}\n\nResolution / render sizes\n{resolutions}\n\nConnection / transport\n{model.connection_type}\n\nVID:PID / identifiers\n{ids}\n\n{explanation}\n\n{model.notes}")
+        profile=profile_for_catalog_model(model);physical=geometry_status_text(profile);excluded=f"\nExcluded render rows\n{profile.excluded_rows}" if profile.excluded_rows else ""
+        notes=model.notes.strip();explanation=explanation.strip();tail=explanation if not notes or notes.casefold()==explanation.casefold() else explanation+"\n\n"+notes
+        self.details.setText(f"{model.status.upper()}\n{live}\n\n{model.model}\n{model.manufacturer}{family_note}\n\nResolution / render sizes\n{resolutions}\n\nPhysical screen size\n{physical}{excluded}\n\nConnection / transport\n{model.connection_type}\n\nVID:PID / identifiers\n{ids}{runtime_reason}\n\n{tail}")
 
-def product_photo(device_id:str)->QLabel:
-    asset_name="trofeo-vision-9-16-official.png" if device_id.endswith("5408") else "trofeo-vision-6-86-official.png"
-    asset_path=bundled_path(f"assets/products/{asset_name}")
-    if asset_path.exists():
-        source=QPixmap(str(asset_path))
-        if not source.isNull():
-            canvas=QPixmap(142,68);canvas.fill(Qt.transparent);p=QPainter(canvas);p.setRenderHint(QPainter.SmoothPixmapTransform)
-            scaled=source.scaled(136,62,Qt.KeepAspectRatio,Qt.SmoothTransformation);p.drawPixmap((142-scaled.width())//2,(68-scaled.height())//2,scaled);p.end()
-            label=QLabel();label.setObjectName("productPhoto");label.setAlignment(Qt.AlignCenter);label.setFixedSize(142,68);label.setPixmap(canvas);label.setToolTip("Thermalright Trofeo Vision product reference");label.setProperty("assetPath",str(asset_path));return label
-    wide=device_id.endswith("5408");canvas=QPixmap(142,68);canvas.fill(Qt.transparent);p=QPainter(canvas);p.setRenderHint(QPainter.Antialiasing)
-    ratio=4.0 if wide else 1280/480;width=124 if wide else 106;height=width/ratio;x=(142-width)/2;y=(68-height)/2+2
-    # Original project-owned perspective illustration: rear shadow, metallic
-    # shell, glass face and reflected accent. No vendor photograph is bundled.
-    p.setPen(Qt.NoPen);p.setBrush(QColor(0,0,0,105));p.drawRoundedRect(QRectF(x+7,y+8,width,height),7,7)
-    shell=QColor("#445269");p.setBrush(shell);p.drawRoundedRect(QRectF(x-3,y-3,width+6,height+6),7,7)
-    screen=QLinearGradient(x,y,x+width,y+height);screen.setColorAt(0,QColor("#160b31"));screen.setColorAt(.46,QColor("#3d164f"));screen.setColorAt(1,QColor("#07162e"));p.setBrush(screen);p.drawRoundedRect(QRectF(x,y,width,height),5,5)
-    # Original Oni night-scene miniature: skyline, moon and a stylized crimson
-    # eye. It reads like a lit product display rather than a placeholder line.
-    p.setPen(Qt.NoPen);p.setBrush(QColor(255,74,111,210));p.drawEllipse(QRectF(x+width*.68,y+height*.12,height*.26,height*.26))
-    p.setBrush(QColor("#07101e"))
-    for i,f in enumerate((.05,.14,.24,.34,.46,.57,.66,.78,.88)):
-        bh=height*(.22+((i*37)%46)/100);p.drawRect(QRectF(x+width*f,y+height-bh,width*.07,bh))
-    eye=QPainterPath();eye.moveTo(x+width*.18,y+height*.54);eye.cubicTo(x+width*.35,y+height*.20,x+width*.62,y+height*.22,x+width*.78,y+height*.48);eye.cubicTo(x+width*.58,y+height*.76,x+width*.34,y+height*.78,x+width*.18,y+height*.54);p.setPen(QPen(QColor("#ff416f"),1.5));p.setBrush(QColor(15,7,24,190));p.drawPath(eye);p.setBrush(QColor("#8b64ff"));p.drawEllipse(QRectF(x+width*.46,y+height*.39,height*.15,height*.15))
-    p.setPen(QPen(QColor(255,255,255,40),1));p.drawLine(int(x+6),int(y+5),int(x+width-7),int(y+5));p.end()
-    label=QLabel();label.setObjectName("productPhoto");label.setAlignment(Qt.AlignCenter);label.setFixedSize(142,68);label.setPixmap(canvas);label.setToolTip("Original Oni illustration of this Thermalright LCD form factor");label.setProperty("assetPath","procedural:oni-device-thumbnail");return label
+_VERIFIED_PRODUCT_ASSETS={
+    "0416:5408":("trofeo-vision-9-16-official.png", "Thermalright Trofeo Vision 9.16 product reference"),
+    "0416:5302":("trofeo-vision-6-86-official.png", "Thermalright Trofeo Vision 6.86 product reference"),
+}
+
+class DeviceThumbnailLabel(QLabel):
+    """DPI-aware, static product thumbnail kept separate from LCD content."""
+    def __init__(self,device_id,parent=None):
+        super().__init__(parent);self.device_id=device_id;self._source=QPixmap();self.setObjectName("productPhoto");self.setAlignment(Qt.AlignCenter);self.setFixedSize(142,68);self.setScaledContents(False)
+        record=_VERIFIED_PRODUCT_ASSETS.get(device_id)
+        if record:
+            asset_path=bundled_path(f"assets/products/{record[0]}");self._source=QPixmap(str(asset_path));self.setToolTip(record[1]);self.setProperty("assetPath",str(asset_path) if not self._source.isNull() else "procedural:generic-device-thumbnail")
+        else:self.setToolTip("Generic community LCD — verified product imagery unavailable");self.setProperty("assetPath","procedural:generic-device-thumbnail")
+        self._render_thumbnail()
+    def resizeEvent(self,event):
+        super().resizeEvent(event);self._render_thumbnail()
+    def setScaledContents(self,enabled):
+        # Header callers historically enabled QLabel stretching.  Product
+        # assets must always retain their verified enclosure proportions.
+        super().setScaledContents(False)
+    def _render_thumbnail(self):
+        if self.width()<1 or self.height()<1:return
+        ratio=max(1.0,float(self.devicePixelRatioF()));canvas=QPixmap(max(1,round(self.width()*ratio)),max(1,round(self.height()*ratio)));canvas.setDevicePixelRatio(ratio);canvas.fill(Qt.transparent)
+        painter=QPainter(canvas);painter.setRenderHint(QPainter.Antialiasing);painter.setRenderHint(QPainter.SmoothPixmapTransform);bounds=QRectF(2,2,max(1,self.width()-4),max(1,self.height()-4))
+        if not self._source.isNull():
+            scaled=self._source.scaled(round(bounds.width()*ratio),round(bounds.height()*ratio),Qt.KeepAspectRatio,Qt.SmoothTransformation);scaled.setDevicePixelRatio(ratio);target=QRectF(bounds.center().x()-scaled.width()/ratio/2,bounds.center().y()-scaled.height()/ratio/2,scaled.width()/ratio,scaled.height()/ratio);painter.drawPixmap(target,scaled,QRectF(0,0,scaled.width()/ratio,scaled.height()/ratio))
+        else:
+            tokens=_active_theme_tokens();aspect=2.65;width=min(bounds.width()*.86,bounds.height()*aspect);height=width/aspect;x=bounds.center().x()-width/2;y=bounds.center().y()-height/2
+            painter.setPen(Qt.NoPen);painter.setBrush(QColor(0,0,0,105));painter.drawRoundedRect(QRectF(x+3,y+4,width,height),4,4);painter.setBrush(_theme_color(tokens.border));painter.drawRoundedRect(QRectF(x-2,y-2,width+4,height+4),4,4)
+            glow=QLinearGradient(x,y,x+width,y+height);glow.setColorAt(0,_theme_color(tokens.accent_subtle));glow.setColorAt(.55,_theme_color(tokens.surface));glow.setColorAt(1,_theme_color(tokens.accent_pressed));painter.setBrush(glow);painter.drawRoundedRect(QRectF(x,y,width,height),3,3);painter.setPen(QPen(_theme_color(tokens.focus,130),1));painter.drawLine(QPoint(round(x+width*.16),round(y+height*.70)),QPoint(round(x+width*.84),round(y+height*.30)))
+        painter.end();self.setPixmap(canvas)
+
+def product_photo(device_id:str)->QLabel:return DeviceThumbnailLabel(device_id)
+
+class LcdPreviewFrame(QFrame):
+    """Presentation-only shell around, never over, active LCD preview pixels."""
+    def __init__(self,device_id,content,parent=None):
+        super().__init__(parent);self.device_id=device_id;self.setObjectName("lcdPreviewFrame");self.setAttribute(Qt.WA_TranslucentBackground);self._padding=(5,4,5,6)
+        layout=QVBoxLayout(self);layout.setContentsMargins(*self._padding);layout.setSpacing(0);layout.addWidget(content)
+    def chrome_size(self):return self._padding[0]+self._padding[2],self._padding[1]+self._padding[3]
+    def paintEvent(self,event):
+        painter=QPainter(self);painter.setRenderHint(QPainter.Antialiasing);tokens=_active_theme_tokens();rect=QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5)
+        radius=6 if self.device_id=="0416:5408" else 8 if self.device_id=="0416:5302" else 7
+        painter.setPen(Qt.NoPen);painter.setBrush(QColor(0,0,0,95));painter.drawRoundedRect(rect.translated(0,1.5),radius,radius)
+        shell=QLinearGradient(rect.topLeft(),rect.bottomLeft());shell.setColorAt(0,_theme_color(tokens.text_muted,185));shell.setColorAt(.25,_theme_color(tokens.border));shell.setColorAt(.72,_theme_color(tokens.surface_pressed));shell.setColorAt(1,_theme_color(tokens.border_subtle));painter.setBrush(shell);painter.setPen(QPen(_theme_color(tokens.text_secondary,95),1));painter.drawRoundedRect(rect,radius,radius)
+        painter.setPen(QPen(_theme_color(tokens.text_primary,42),1));painter.setBrush(Qt.NoBrush);painter.drawRoundedRect(rect.adjusted(2,2,-2,-2),max(2,radius-2),max(2,radius-2));painter.end()
 
 class PreviewBridge(QObject):
     frameReady = Signal()
@@ -291,9 +372,13 @@ class MediaLibraryDialog(QDialog):
             if not pix.isNull(): item.setIcon(QIcon(pix.scaled(180, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
             item.setToolTip(str(p)); self.list.addItem(item)
     def add_media(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Add media references", "", MEDIA)
+        files, _ = QFileDialog.getOpenFileNames(self, "Add media references", media_dialog_start_directory(self.settings.last_media_directory), MEDIA)
+        accepted=[]
         for p in files:
-            if detect_media_kind(p) is not None and p not in self.settings.media_library: self.settings.media_library.append(p)
+            if detect_media_kind(p) is not None:
+                accepted.append(p)
+                if p not in self.settings.media_library:self.settings.media_library.append(p)
+        if accepted:self.settings.last_media_directory=str(Path(accepted[0]).parent)
         self.refresh()
     def remove_selected(self):
         item = self.list.currentItem()
@@ -328,7 +413,8 @@ class SettingsDialog(QDialog):
         self.settings.close_button_behavior = self.close_behavior.currentData(); self.settings.close_to_tray = self.settings.close_button_behavior == "minimize_to_tray"
         self.settings.default_fps = self.default_fps.currentText(); self.settings.default_display_mode = self.default_mode.currentText(); self.settings.performance_mode = self.performance_mode.currentText(); self.settings.sensor_interval_ms = int(self.sensor_interval.currentText()); super().accept()
     def export_diagnostics(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export diagnostics", "oni-thermal-lcd-diagnostics.json", "JSON (*.json)")
+        initial=str(Path(media_dialog_start_directory(self.settings.last_media_directory))/"oni-thermal-lcd-diagnostics.json")
+        path, _ = QFileDialog.getSaveFileName(self, "Export diagnostics", initial, "JSON (*.json)")
         if not path: return
         data = {"application": "Oni Thermal LCD Control", "usb_payloads_included": False, "displays": []}
         for c in self.cards:
@@ -412,14 +498,14 @@ class ProfileManagerDialog(QDialog):
     def export_package(self):
         name = self.selected(); card = self._target("Export profile")
         if not name or card is None: return
-        default = f"{safe_filename(name)}_{'9.16' if card.device_id.endswith('5408') else '6.86'}.oniprofile"; path, _ = QFileDialog.getSaveFileName(self, "Export portable profile", default, "Oni Profile (*.oniprofile)")
+        default = Path(media_dialog_start_directory(self.settings.last_media_directory))/f"{safe_filename(name)}_{'9.16' if card.device_id.endswith('5408') else '6.86'}.oniprofile"; path, _ = QFileDialog.getSaveFileName(self, "Export portable profile", str(default), "Oni Profile (*.oniprofile)")
         if not path: return
         profile = self.settings.profiles.get(name, {}).get(card.device_id)
         if not profile: QMessageBox.warning(self, "Export unavailable", "The selected profile has no settings for this display."); return
         try: export_profile(Path(path), name, card.device_id, profile, monitor_layout=self.settings.monitor_layouts.get(name, {}).get(card.device_id), output_mode=self.settings.output_modes.get(card.device_id, "media"), sensor_template=self.settings.monitor_templates.get(card.device_id, ""), preview_scale=self.settings.preview_scales.get(card.device_id, 100))
         except Exception as exc: QMessageBox.critical(self, "Export failed", str(exc))
     def import_package(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import portable profile", "", "Oni Profile (*.oniprofile)"); card = self._target("Import profile") if path else None
+        path, _ = QFileDialog.getOpenFileName(self, "Import portable profile", media_dialog_start_directory(self.settings.last_media_directory), "Oni Profile (*.oniprofile)"); card = self._target("Import profile") if path else None
         if not path or card is None: return
         try: result = import_profile(Path(path), self.store.path.parent / "profile-assets", card.device_id)
         except Exception as exc: QMessageBox.critical(self, "Import failed", str(exc)); return
@@ -435,7 +521,7 @@ class ProfileManagerDialog(QDialog):
         self.settings.output_modes[card.device_id] = result.output_mode; self.settings.monitor_templates[card.device_id] = result.sensor_template; self.settings.preview_scales[card.device_id] = result.preview_scale; self.store.save(self.settings); self.refresh(name)
         if result.warnings: QMessageBox.warning(self, "Import notes", "\n".join(result.warnings))
     def import_legacy(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import legacy theme", "", "Oni Theme (*.onitheme)")
+        path, _ = QFileDialog.getOpenFileName(self, "Import legacy theme", media_dialog_start_directory(self.settings.last_media_directory), "Oni Theme (*.onitheme)")
         if not path: return
         try: data, warnings = import_theme(Path(path), self.store.path.parent / "profile-assets" / "legacy"); merge_theme(self.settings, data); self.store.save(self.settings); self.refresh()
         except Exception as exc: QMessageBox.critical(self, "Import failed", str(exc)); return
@@ -444,17 +530,20 @@ class ProfileManagerDialog(QDialog):
 class DisplayCard(QFrame):
     mediaChanged = Signal(str)
     profileSelected = Signal(str); profileSaveRequested = Signal(str); profileSaveAsRequested = Signal(str); profileManageRequested = Signal()
-    def __init__(self, title, size, device_id, parent=None, hardware_sender=None, media_directory_provider=None, media_directory_selected=None):
+    previewUpdated = Signal(QPixmap)
+    def __init__(self, title, size, device_id, parent=None, hardware_sender=None, media_directory_provider=None, media_directory_selected=None, physical_diagonal_inches=None, model_name=None):
         super().__init__(parent); self.title_text = title; self.device_id = device_id; self.size_target = size; self.path = None; self._media_paths = {kind: None for kind in MediaKind}; self.media_kind = MediaKind.PHOTO; self.selected_media_kind = MediaKind.PHOTO; self.scheduler = None; self.shared_hub = None; self.playing = False; self.desired_playback_state = "Stopped"; self.hardware_started = False; self.preview_enabled = True; self.window_visible = True; self.foreground_preview_fps = 20.0; self.preview_fps = 20.0; self._next_preview = 0.0; self._last_encoded_source_index = None; self._scheduler_key = None; self.scheduler_creations = 0; self.coordinator = None; self.timeline_epoch = None; self.output_mode_request = None; self.media_directory_provider = media_directory_provider; self.media_directory_selected = media_directory_selected; self.output_ownership = OutputOwnership(); self._output_lease = self.output_ownership.lease(); self._overlay_lock = threading.Lock(); self._sensor_overlay = None; self._transform_lock = threading.Lock(); self.transform_mode = FitMode.FIT; self.transform_rotation = 0; self.pan_x = 0; self.pan_y = 0; self.zoom = 1.0; self.transform_generation = 0; self.quality_profile = "Balanced"; self.brightness = 100; self._preview_presented = deque(maxlen=180); self.preview_intervals = deque(maxlen=180); self._static_next_compose = 0.0; self.setAcceptDrops(True); self.setObjectName("card"); self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self._last_delivered_frame_ref = None; self._preview_media_path = None
+        self._last_delivered_frame_ref = None; self._preview_media_path = None; self.physical_diagonal_inches = physical_diagonal_inches
         self.mapping = "interface 0 · BULK OUT 0x09 · BULK IN 0x81" if device_id.endswith("5408") else "HID MI_00 · INTERRUPT OUT 0x02 · INTERRUPT IN 0x83"
         self.qimage_count = 0; self.qpixmap_count = 0; self.preview_scale_count = 0; self.metrics_update_count = 0; self._last_primary_metrics = ""; self._last_detail_metrics = ""; self.bridge = PreviewBridge(self); self.bridge.frameReady.connect(self._consume_preview)
         self.pipeline = MediaPipeline(2); self._injected_sender = hardware_sender; self.hardware_sender = hardware_sender or build_gui_sender(device_id)
         self.session = DisplaySession(device_id, self.hardware_sender, policy=POLICIES[device_id])
         
         # --- BOYUT HESAPLAMALARI ---
-        self.is_wide = device_id.endswith("5408")
-        identity = ("Trofeo Vision 9.16 LCD", "9.16\" · 1920 × 480 (4:1)") if self.is_wide else ("Trofeo Vision LCD", "6.86\" · 1280 × 480 (8:3)")
+        self.is_wide = size[0] / max(1,size[1]) >= 3.2
+        fallback_name="Trofeo Vision 9.16 LCD" if self.is_wide else "Trofeo Vision LCD"
+        diagonal=f'{physical_diagonal_inches:g}\" · ' if physical_diagonal_inches else ""
+        identity = (model_name or fallback_name, f"{diagonal}{size[0]} × {size[1]}")
         
         # Render ve Stacked (Alt Alta) mod boyutu: Devasa
         self.render_size = (960, 240) if self.is_wide else (768, 288)
@@ -468,10 +557,10 @@ class DisplayCard(QFrame):
         self.product_photo = product_photo(device_id); self.product_photo.setFixedSize(110, 52); self.product_photo.setScaledContents(True); head.addWidget(self.product_photo)
         
         dev_info = QVBoxLayout(); dev_info.setSpacing(1); dev_info.setContentsMargins(0, 0, 0, 0)
-        vendor_lbl = QLabel("THERMALRIGHT"); vendor_lbl.setObjectName("vendorLabel")
-        name_lbl = QLabel(identity[0]); name_lbl.setObjectName("deviceNameLabel")
-        spec_lbl = QLabel(identity[1]); spec_lbl.setObjectName("deviceSpecLabel")
-        dev_info.addWidget(vendor_lbl); dev_info.addWidget(name_lbl); dev_info.addWidget(spec_lbl)
+        self.vendor_label = QLabel("THERMALRIGHT"); self.vendor_label.setObjectName("vendorLabel")
+        self.device_name_label = QLabel(identity[0]); self.device_name_label.setObjectName("deviceNameLabel"); self.device_name_label.setToolTip(title)
+        self.device_spec_label = QLabel(identity[1]); self.device_spec_label.setObjectName("deviceSpecLabel")
+        dev_info.addWidget(self.vendor_label); dev_info.addWidget(self.device_name_label); dev_info.addWidget(self.device_spec_label)
         head.addLayout(dev_info); head.addStretch()
 
         self.dot = QLabel("●"); self.dot.setObjectName("connectedDot")
@@ -484,7 +573,7 @@ class DisplayCard(QFrame):
         head.addWidget(self.media_badge); head.addSpacing(6)
         head.addWidget(self.header_fps); head.addSpacing(8)
         
-        head.addWidget(QLabel("Brightness")); self.header_brightness_slider = QSlider(Qt.Horizontal); self.header_brightness_slider.setRange(0, 100); self.header_brightness_slider.setValue(100); self.header_brightness_slider.setFixedWidth(110)
+        self.header_brightness_label=QLabel("Brightness");head.addWidget(self.header_brightness_label); self.header_brightness_slider = QSlider(Qt.Horizontal); self.header_brightness_slider.setRange(0, 100); self.header_brightness_slider.setValue(100); self.header_brightness_slider.setFixedWidth(110)
         self.header_brightness = QLabel("100%"); self.header_brightness.setObjectName("secondaryStatus"); self.header_brightness.setFixedWidth(36)
         head.addWidget(self.header_brightness_slider); head.addWidget(self.header_brightness); head.addSpacing(8)
         
@@ -502,7 +591,7 @@ class DisplayCard(QFrame):
         self.preview.setObjectName("preview")
         self.preview.zoomRequested.connect(self.adjust_zoom); self.preview.panRequested.connect(self.adjust_pan); self.preview.nudgeRequested.connect(self.adjust_pan_native)
 
-        self.media_empty_state = QWidget(); empty_layout = QVBoxLayout(self.media_empty_state); empty_layout.setContentsMargins(16, 16, 16, 16); empty_layout.addStretch()
+        self.media_empty_state = QWidget(); self.media_empty_state.setObjectName("mediaEmptyPreview"); empty_layout = QVBoxLayout(self.media_empty_state); empty_layout.setContentsMargins(10, 6, 10, 6); empty_layout.addStretch()
         self.media_empty_title = QLabel("Add Media"); self.media_empty_title.setObjectName("pageTitle"); self.media_empty_title.setAlignment(Qt.AlignCenter); empty_layout.addWidget(self.media_empty_title)
         self.media_empty_hint = QLabel("Choose a media type, browse for a file, or drag and drop it here."); self.media_empty_hint.setObjectName("muted"); self.media_empty_hint.setAlignment(Qt.AlignCenter); empty_layout.addWidget(self.media_empty_hint)
         empty_actions = QHBoxLayout(); empty_actions.addStretch(); self.media_empty_buttons = {}
@@ -513,17 +602,18 @@ class DisplayCard(QFrame):
         self.preview_stack = QStackedWidget()
         self.preview_stack.addWidget(self.preview)
         self.preview_stack.addWidget(self.media_empty_state)
+        self.preview_frame = LcdPreviewFrame(device_id,self.preview_stack)
         
         # İlk açılışta Stacked boyutunu ata
         self.preview.setFixedSize(*self.stacked_size)
         self.preview_stack.setFixedSize(*self.stacked_size)
         
         self.preview_column_layout.addStretch()
-        self.preview_column_layout.addWidget(self.preview_stack, 0, Qt.AlignCenter)
+        self.preview_column_layout.addWidget(self.preview_frame, 0, Qt.AlignCenter)
         self.preview_column_layout.addStretch()
 
         self.preview_footer = QFrame(); self.preview_footer.setObjectName("previewFooter"); footer = QHBoxLayout(self.preview_footer); footer.setContentsMargins(8, 4, 8, 4); footer.setSpacing(4)
-        self.footer_thumbnail = product_photo(device_id); self.footer_thumbnail.setFixedSize(36, 24); self.footer_thumbnail.setScaledContents(True)
+        self.footer_thumbnail = QLabel(); self.footer_thumbnail.setAlignment(Qt.AlignCenter); self.footer_thumbnail.setFixedSize(36, 24)
         self.footer_name = QLabel("No media selected"); self.footer_name.setObjectName("footerMediaName"); self.footer_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed); self.footer_name.setMinimumWidth(60)
         footer.addWidget(self.footer_thumbnail); footer.addWidget(self.footer_name)
         
@@ -547,7 +637,7 @@ class DisplayCard(QFrame):
         footer.addSpacing(6)
         self.pan_x_box = QSpinBox(); self.pan_y_box = QSpinBox(); self.zoom_box = QDoubleSpinBox(); self.rotation = QComboBox()
         for box in (self.pan_x_box, self.pan_y_box): box.setRange(-8192, 8192); box.setFixedWidth(74); box.setFixedHeight(28)
-        self.zoom_box.setRange(1, 8); self.zoom_box.setDecimals(2); self.zoom_box.setSingleStep(0.05); self.zoom_box.setValue(1); self.zoom_box.setFixedWidth(74); self.zoom_box.setFixedHeight(28)
+        self.zoom_box.setRange(ZOOM_MIN, ZOOM_MAX); self.zoom_box.setDecimals(2); self.zoom_box.setSingleStep(0.05); self.zoom_box.setValue(1); self.zoom_box.setFixedWidth(74); self.zoom_box.setFixedHeight(28)
         self.rotation.addItems(["0°", "90°", "180°", "270°"]); self.rotation.setFixedWidth(74); self.rotation.setFixedHeight(28)
 
         self.footer_reset = QPushButton("Reset"); self.footer_reset.setFixedHeight(28); self.footer_reset.setFixedWidth(56); self.footer_reset.clicked.connect(self.reset_transform); footer.addWidget(self.footer_reset)
@@ -704,25 +794,36 @@ class DisplayCard(QFrame):
         self.mode.currentTextChanged.connect(lambda name:[btn.setChecked(key==name) for key,btn in self.footer_mode_buttons.items()])
 
         self._transform_refresh_timer = QTimer(self); self._transform_refresh_timer.setSingleShot(True); self._transform_refresh_timer.setInterval(32); self._transform_refresh_timer.timeout.connect(self._apply_transform_refresh)
+        self._source_release_timer = QTimer(self); self._source_release_timer.setSingleShot(True); self._source_release_timer.setInterval(4000); self._source_release_timer.timeout.connect(lambda: self.pipeline.release_source())   # the decoded photo is kept only while it is being moved/zoomed
         self.timer = QTimer(self); self.timer.timeout.connect(self._update_metrics); self.timer.start(500)
         self._update_media_controls(); self.update_output_controls(); self._update_preview_geometry()
 
     # --- YENİ EKLENEN LAYOUT MODU DEĞİŞTİRİCİ ---
     def _fit_side_by_side_preview(self):
-        """Contain the LCD preview inside the card's allocated splitter slot."""
+        """Fit all visible LCDs using one physical scale inside their slots."""
         if not getattr(self, "_side_by_side_active", False):
             return
+        window=self.window()
+        if hasattr(window,"_fit_display_previews"):window._fit_display_previews()
+        else:self._apply_physical_preview_size((max(1,self.preview_column.width()-8),max(1,self.preview_column.height()-self.preview_footer.sizeHint().height()-18)))
 
-        available=self.preview_column.contentsRect();available_w=max(1,available.width()-8);available_h=max(1,available.height()-self.preview_footer.sizeHint().height()-18)
-        window=self.window();splitter=getattr(window,"display_splitter",None);count=max(1,len(getattr(window,"cards",())))
-        if splitter is not None and count>1:
-            slot_width=max(1,(splitter.width()-splitter.handleWidth()*(count-1))//count)
-            available_w=min(available_w,max(1,slot_width-34))
-        source_w,source_h=self.size_target;scale=min(available_w/source_w,available_h/source_h)
-        width=max(1,int(round(source_w*scale)));height=max(1,int(round(source_h*scale)))
+    def _physical_preview_spec(self):
+        profile=getattr(self,"physical_profile",None)
+        return PhysicalPreviewSpec.from_profile(profile) if profile is not None else PhysicalPreviewSpec(self.size_target,self.physical_diagonal_inches)
 
-        self.preview.setFixedSize(width, height)
-        self.preview_stack.setFixedSize(width, height)
+    def _preview_available_extent(self):
+        available=self.preview_column.contentsRect()
+        chrome_w,chrome_h=self.preview_frame.chrome_size()
+        return max(1,available.width()-8-chrome_w),max(1,available.height()-self.preview_footer.sizeHint().height()-18-chrome_h)
+
+    def _apply_physical_preview_size(self,size):
+        width,height=size;self.preview.setFixedSize(width,height);self.preview_stack.setFixedSize(width,height);chrome_w,chrome_h=self.preview_frame.chrome_size();self.preview_frame.setFixedSize(width+chrome_w,height+chrome_h)
+        source=getattr(self,"_preview_source_image",None)
+        if source is not None and not source.isNull():self.preview.setPixmap(QPixmap.fromImage(source.scaled(self.preview.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation)))
+        detailed=height>=135 and width>=420
+        self.media_empty_hint.setVisible(detailed)
+        self.media_empty_browse.setVisible(detailed)
+        for button in self.media_empty_buttons.values():button.setVisible(detailed)
 
     def sizeHint(self):
         # Keep the card's layout hint stable after its first real layout query.
@@ -761,8 +862,8 @@ class DisplayCard(QFrame):
             QTimer.singleShot(0, self._fit_side_by_side_preview)
             QTimer.singleShot(60, self._fit_side_by_side_preview)
         else:
-            self.preview.setFixedSize(*self.stacked_size)
-            self.preview_stack.setFixedSize(*self.stacked_size)
+            self.preview.setFixedSize(1,1)
+            self.preview_stack.setFixedSize(1,1)
 
         # Keep the compact footer actions available in stacked mode. Transform
         # values live in the inspector in both layouts.
@@ -803,7 +904,7 @@ class DisplayCard(QFrame):
         p,_=QFileDialog.getOpenFileName(self,f"Choose {self.selected_media_kind.value}",start,media_filter(self.selected_media_kind))
         if p:
             selected=Path(p)
-            if self.load(selected) and self.media_directory_selected:self.media_directory_selected(selected.parent)
+            if self.show_media(selected) and self.media_directory_selected:self.media_directory_selected(selected.parent)
 
     def _choose_media_kind(self,kind):
         self.select_media_kind(kind);self.choose()
@@ -816,7 +917,7 @@ class DisplayCard(QFrame):
         return True
 
     def clear(self):
-        self.stop();self._media_paths[self.selected_media_kind]=None;self.path=None;self.media_kind=self.selected_media_kind;self.pipeline.clear();self.bridge.clear();self.preview.clear();self.preview.setText(f"Drop a {self.selected_media_kind.value.lower()} here");self.filename.setText(f"No {self.selected_media_kind.value.lower()} selected");self.footer_name.setText(f"No {self.selected_media_kind.value.lower()} selected");self.status.setText("Ready · no media");self._update_media_controls()
+        self.stop();self._media_paths[self.selected_media_kind]=None;self.path=None;self.media_kind=self.selected_media_kind;self.pipeline.clear();self.bridge.clear();self._clear_preview_image();self.preview.setText(f"Drop a {self.selected_media_kind.value.lower()} here");self.filename.setText(f"No {self.selected_media_kind.value.lower()} selected");self.footer_name.setText(f"No {self.selected_media_kind.value.lower()} selected");self.status.setText("Ready · no media");self._update_media_controls()
 
     def load(self,p):
         p=Path(p)
@@ -826,13 +927,13 @@ class DisplayCard(QFrame):
         changed=self.path!=p
         resume=changed and self.playing and self.output_ownership.lease().mode in {OutputMode.MEDIA,OutputMode.MEDIA_WITH_SENSOR_OVERLAY}
         if changed and not self._stop_scheduler():return False
-        if changed:self.bridge.clear();self.session.clear_media();self._last_encoded_source_index=None;self._last_delivered_frame_ref=None
+        if changed:self.bridge.clear();self.session.clear_media();self.pipeline.drop_animation_bases();self._last_encoded_source_index=None;self._last_delivered_frame_ref=None;self.media_loop=True  # plain media always loops; a theme may turn it off
         # Selecting/restoring media is not Play. In particular, never open two
         # high-resolution video decoders merely because a profile was loaded.
         self.path=p;self._media_paths[kind]=p;self.media_kind=kind;self.selected_media_kind=kind;self.media_type_buttons[kind].setChecked(True)
         if kind is MediaKind.PHOTO:
             self.fps.blockSignals(True);self.fps.setCurrentText("Automatic");self.fps.blockSignals(False);self.session.set_refresh_interval(10.0)
-        compact=p.name if len(p.name)<=19 else p.name[:16]+"…";self._update_media_controls();self.filename.setText(compact);self.filename.setToolTip(p.name);self.footer_name.setText(f"{p.name}\n{self.size_target[0]} × {self.size_target[1]}");self.playing=False;self.hardware_started=False;self.preview.clear();self._preview_media_path=None;self.preview_stack.setCurrentWidget(self.preview);self.refresh()
+        compact=p.name if len(p.name)<=19 else p.name[:16]+"…";self._update_media_controls();self.filename.setText(compact);self.filename.setToolTip(p.name);self.footer_name.setText(f"{p.name}\n{self.size_target[0]} × {self.size_target[1]}");self.playing=False;self.hardware_started=False;self._clear_preview_image();self._preview_media_path=None;self.preview_stack.setCurrentWidget(self.preview);self.refresh()
         if kind is not MediaKind.PHOTO and self.output_ownership.lease().mode in {OutputMode.MEDIA,OutputMode.MEDIA_WITH_SENSOR_OVERLAY}:self._render_first_media_preview()
         if resume:self.play(coordinated=True)
         self.mediaChanged.emit(str(p));return True
@@ -842,12 +943,12 @@ class DisplayCard(QFrame):
         if kind==self.selected_media_kind:return
         self.selected_media_kind=kind;retained=self._media_paths.get(kind)
         if retained and Path(retained).is_file():self.load(Path(retained));return
-        self._stop_scheduler();self.bridge.clear();self.session.stop();self.session.clear_media();self.path=None;self.media_kind=kind;self.playing=False;self.hardware_started=False;self.preview.clear();self.preview.setText(f"Drop a {kind.value.lower()} here");self.filename.setText(f"No {kind.value.lower()} selected");self.footer_name.setText(f"No {kind.value.lower()} selected");self._update_media_controls()
+        self._stop_scheduler();self.bridge.clear();self.session.stop();self.session.clear_media();self.path=None;self.media_kind=kind;self.playing=False;self.hardware_started=False;self._clear_preview_image();self.preview.setText(f"Drop a {kind.value.lower()} here");self.filename.setText(f"No {kind.value.lower()} selected");self.footer_name.setText(f"No {kind.value.lower()} selected");self._update_media_controls()
 
     def _update_media_controls(self):
         kind=self.media_kind if self.path else self.selected_media_kind;photo=kind is MediaKind.PHOTO
         self.media_badge.setText("PHOTO · STATIC" if photo else f"{kind.value.upper()} · {'PLAYING' if self.playing else 'READY'}")
-        self.header_fps.setVisible(not photo)
+        self.header_fps.setVisible(not photo and self.width()>=700)
         self.fps_label.setVisible(not photo);self.fps.setVisible(not photo);self.quality_label.hide();self.quality_box.hide();self.pause_button.hide();self.play_button.hide();self.stop_button.hide();self.clear_button.hide()
         self.footer_play.show();self.footer_pause.show();self.footer_stop.show()
         action="Change Media" if self.path else "Add Media";self.play_button.setText("Show" if photo else "Play");self.choose_button.setText(action);self.footer_change.setText(action);self.preview_stack.setCurrentWidget(self.preview if self.path else self.media_empty_state)
@@ -856,7 +957,11 @@ class DisplayCard(QFrame):
 
     def _playback_key(self):
         if not self.path:return None
-        stat=self.path.stat();return (str(self.path.resolve()),stat.st_mtime_ns,stat.st_size,self.fps.currentText())
+        stat=self.path.stat()
+        # The decoder samples at the resolved output target. With Auto that target depends on the quality profile
+        # (PID 5302: 20/30/43/54 FPS), so a quality change must reopen the source or Auto stays at the old rate.
+        rate=resolve_output_rate(self.fps.currentText(),self.device_id,animated=True,quality_profile=self.quality_box.currentText());target=rate.fps or video_transport_target(self.device_id,self.quality_box.currentText())
+        return (str(self.path.resolve()),stat.st_mtime_ns,stat.st_size,self.fps.currentText(),target,self._decode_cover()=="free",getattr(self,"media_loop",True))
 
     def _transform_changed(self):
         with self._transform_lock:self.transform_mode=FitMode(self.mode.currentText());self.transform_rotation=self.rotation.currentIndex()*90;self.pan_x=self.pan_x_box.value();self.pan_y=self.pan_y_box.value();self.zoom=self.zoom_box.value();self.quality_profile=self.quality_box.currentText();self.brightness=self.brightness_slider.value()
@@ -866,10 +971,11 @@ class DisplayCard(QFrame):
         # mix UI edits with scheduler lifecycle decisions and could make rapid
         # edits appear to stall output. Static media gets one coalesced rebuild.
         if self.path and self.media_kind is MediaKind.PHOTO:self._transform_refresh_timer.start()
+        elif self.path and self.playing and self.scheduler and self._scheduler_key!=self._playback_key():self._transform_refresh_timer.start()   # first move/zoom of a playing video: reopen the decoder once for the whole picture
         elif self.path and not self.playing:self._set_status("Ready",f"{self.media_kind.value.title()} ready — transform saved for Play")
 
     def _apply_transform_refresh(self):
-        if self.path and self.media_kind is MediaKind.PHOTO:self.refresh()
+        if self.path and (self.media_kind is MediaKind.PHOTO or (self.playing and self.scheduler and self._scheduler_key!=self._playback_key())):self.refresh()
 
     def _brightness_changed(self,value):self.brightness_value.setText(f"{value}%");self.header_brightness.setText(f"{value}%");self._transform_changed()
 
@@ -890,16 +996,37 @@ class DisplayCard(QFrame):
         if now+1e-9<self._static_next_compose:return False
         self._static_next_compose=now+minimum;return True
 
-    def adjust_zoom(self,factor):self.zoom_box.setValue(max(1,min(8,self.zoom_box.value()*factor)))
+    def adjust_zoom(self,factor):self.zoom_box.setValue(max(ZOOM_MIN,min(ZOOM_MAX,self.zoom_box.value()*factor)))
+    def set_zoom(self,value):self.zoom_box.setValue(max(ZOOM_MIN,min(ZOOM_MAX,float(value))))
     def set_preview_scale(self,value):
-        # Retained only for loading older profiles. Home always auto-fits.
-        self.preview_scale=max(50,min(200,int(value)));self._update_preview_geometry()
+        # Retained only for loading older profiles. Preview geometry is now
+        # automatic and physical-size-aware; media zoom remains independent.
+        self.preview_scale=max(50,min(200,int(value)))
 
-    def adjust_pan(self,dx,dy):
-        sx=self.size_target[0]/max(1,self.preview.width());sy=self.size_target[1]/max(1,self.preview.height());self.pan_x_box.setValue(self.pan_x_box.value()+round(dx*sx));self.pan_y_box.setValue(self.pan_y_box.value()+round(dy*sy))
+    def adjust_pan(self,dx,dy,view_width=None,view_height=None):
+        # dx/dy are mouse pixels on a preview of the LCD; pan is stored in LCD pixels, so the picture follows the mouse.
+        pixmap=self.preview.pixmap();shown=pixmap.size() if pixmap is not None and not pixmap.isNull() else self.preview.size()
+        vw=view_width or shown.width();vh=view_height or shown.height()
+        self.pan_x_box.setValue(self.pan_x_box.value()+round(dx*self.size_target[0]/max(1,vw)));self.pan_y_box.setValue(self.pan_y_box.value()+round(dy*self.size_target[1]/max(1,vh)))
 
     def adjust_pan_native(self,dx,dy):self.pan_x_box.setValue(self.pan_x_box.value()+dx);self.pan_y_box.setValue(self.pan_y_box.value()+dy)
     def reset_transform(self):self.pan_x_box.setValue(0);self.pan_y_box.setValue(0);self.zoom_box.setValue(1)
+    def center_media(self):self.pan_x_box.setValue(0);self.pan_y_box.setValue(0)
+    def rotate_media(self,quarter_turns=1):self.rotation.setCurrentIndex((self.rotation.currentIndex()+int(quarter_turns))%4)
+    def _decode_cover(self):
+        # moved/zoomed video needs the whole picture from the decoder; untouched media keeps the cheaper cropped/letterboxed decode
+        if transform_active(self.zoom_box.value(),self.pan_x_box.value(),self.pan_y_box.value()):return "free"
+        return self.mode.currentText() in {FitMode.FILL.value,FitMode.CROP.value}
+    def show_media(self,p):
+        """Choose and show in one step (file dialog, drag and drop, library click): load, then Play/Show."""
+        if not self.load(p):return False
+        self.start_media_output();return True
+    def start_media_output(self):
+        """Play on the LCD and make the output choice say so (it is what is saved and restored at the next start)."""
+        if self.output_selector.currentData() not in {OutputMode.MEDIA.value,OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value}:
+            index=self.output_selector.findData(OutputMode.MEDIA.value)
+            if index>=0:self.output_selector.setCurrentIndex(index)   # the window's output handler starts playback
+        if not (self.playing and self.hardware_started):self.play()
 
     def refresh(self):
         if not self.path:return
@@ -916,8 +1043,7 @@ class DisplayCard(QFrame):
                 if not self._stop_scheduler():return
                 rate=resolve_output_rate(self.fps.currentText(),self.device_id,animated=True,quality_profile=self.quality_profile);output_target=rate.fps or video_transport_target(self.device_id,self.quality_profile);self.session.set_refresh_interval(rate.interval_seconds)
                 working_fps=max(output_target,self.preview_fps if self.preview_enabled else 0)
-                cover=self.mode.currentText() in {FitMode.FILL.value,FitMode.CROP.value} or self.zoom_box.value()>1 or self.pan_x_box.value()!=0 or self.pan_y_box.value()!=0
-                try:source=open_frame_source(self.path,decode_size=self.size_target,output_fps=working_fps,decode_cover=cover)
+                try:source=open_frame_source(self.path,loop=getattr(self,"media_loop",True),decode_size=self.size_target,output_fps=working_fps,decode_cover=self._decode_cover())
                 except ValueError:source=None
                 if source:
                     fps=None if rate.kind.value in {"automatic","maximum","event_driven"} else rate.fps
@@ -926,16 +1052,15 @@ class DisplayCard(QFrame):
             if not self.hardware_started:
                 # A small software preview avoids allocating/encoding the full
                 # LCD canvas until the user explicitly presses Play.
-                prepared=render_static(self.path,(720,190),FitMode(self.mode.currentText()),self.rotation.currentIndex()*90,QUALITY_PROFILES[self.quality_box.currentText()],self.pan_x_box.value(),self.pan_y_box.value(),self.zoom_box.value(),self.brightness_slider.value())
+                px_=self.pan_x_box.value()*720/max(1,self.size_target[0]);py_=self.pan_y_box.value()*190/max(1,self.size_target[1])
+                prepared=render_static(self.path,(720,190),FitMode(self.mode.currentText()),self.rotation.currentIndex()*90,QUALITY_PROFILES[self.quality_box.currentText()],px_,py_,self.zoom_box.value(),self.brightness_slider.value())
                 self._show_image(self._qimage(prepared.canvas,720,190));self._preview_media_path=self.path.resolve();prepared.canvas.close()
                 self._set_status("Ready","Static media ready — press Play");return
             lease=self._output_lease
             with self._overlay_lock:overlay=self._sensor_overlay if lease.mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY else None
             if overlay is None:prepared,encoded=self.pipeline.prepare_static(self.path,self.device_id,FitMode(self.mode.currentText()),self.rotation.currentIndex()*90,QUALITY_PROFILES[self.quality_box.currentText()],self.pan_x_box.value(),self.pan_y_box.value(),self.zoom_box.value(),self.brightness_slider.value())
-            else:
-                from PIL import Image
-                with Image.open(self.path) as source:prepared,encoded=self.pipeline.prepare_image(source,self.device_id,FitMode(self.mode.currentText()),self.rotation.currentIndex()*90,QUALITY_PROFILES[self.quality_box.currentText()],self.pan_x_box.value(),self.pan_y_box.value(),self.zoom_box.value(),self.brightness_slider.value(),overlay)
-            self._show_image(self._qimage(prepared.canvas,720,190));self._preview_media_path=self.path.resolve()
+            else:prepared,encoded=self.pipeline.prepare_static_overlay(self.path,self.device_id,FitMode(self.mode.currentText()),self.rotation.currentIndex()*90,QUALITY_PROFILES[self.quality_box.currentText()],self.pan_x_box.value(),self.pan_y_box.value(),self.zoom_box.value(),self.brightness_slider.value(),overlay)
+            self._show_image(self._qimage(prepared.canvas,720,190));self._preview_media_path=self.path.resolve();self._source_release_timer.start()
             if self.hardware_started and self.hardware_sender.enabled:
                 self.session.set_media(encoded,immediate=True);self.session.play();self._set_status("Playing","Static media playing on physical LCD")
             elif self.hardware_started:
@@ -949,7 +1074,7 @@ class DisplayCard(QFrame):
         if self._preview_media_path==self.path.resolve():return True
         source=frame=prepared=image=None
         try:
-            source=open_frame_source(self.path,decode_size=self.size_target,output_fps=1,decode_cover=False)
+            source=open_frame_source(self.path,decode_size=self.size_target,output_fps=1,decode_cover="free")
             frame=source.next_frame()
             if frame is None:return False
             if frame.image is not None:image=frame.image
@@ -1002,10 +1127,21 @@ class DisplayCard(QFrame):
                 # their first physical frame even though decoding continued.
                 previous=self._last_delivered_frame_ref() if self._last_delivered_frame_ref else None
                 if len(self.session.queue) or previous is frame:return
-                prepared,encoded=(self.pipeline.prepare_bgr(frame.native_bgr,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,show_preview,brightness,overlay) if frame.native_bgr is not None else self.pipeline.prepare_image(frame.image,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,brightness,overlay))
+                if frame.native_bgr is not None:prepared,encoded=self.pipeline.prepare_bgr(frame.native_bgr,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,show_preview,brightness,overlay)
+                elif overlay is None and self.media_kind is MediaKind.GIF and self.path is not None:
+                    stat=self.path.stat();prepared,encoded=self.pipeline.prepare_animation_frame((str(self.path),stat.st_mtime_ns,stat.st_size),frame.index,frame.image,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,brightness)
+                elif self.media_kind is MediaKind.GIF and self.path is not None:
+                    stat=self.path.stat();count=getattr(getattr(self.scheduler,"source",None),"count",0)
+                    prepared,encoded=self.pipeline.prepare_animation_overlay((str(self.path),stat.st_mtime_ns,stat.st_size),frame.index,count,frame.image,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,brightness,overlay)
+                else:prepared,encoded=self.pipeline.prepare_image(frame.image,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,brightness,overlay)
                 if show_preview and prepared.canvas is not None:self.bridge.submit(self._qimage(prepared.canvas,720,190))
                 if prepared.canvas is not None:prepared.canvas.close()
                 self._last_encoded_source_index=frame.index;self._last_delivered_frame_ref=weakref.ref(frame);self.session.set_media(encoded);self.session.play()
+            elif show_preview and overlay is not None:
+                # No panel attached, but a sensor overlay is active: the preview must still show what the LCD would
+                # show (fitted media + sensor layers), so build it through the same pipeline call as the panel path.
+                prepared,_encoded=(self.pipeline.prepare_bgr(frame.native_bgr,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,True,brightness,overlay) if frame.native_bgr is not None else self.pipeline.prepare_image(frame.image,self.device_id,mode,rotation,quality,pan_x,pan_y,zoom,brightness,overlay))
+                if prepared.canvas is not None:self.bridge.submit(self._qimage(prepared.canvas,720,190));prepared.canvas.close()
             elif show_preview:
                 # Preview-only playback never needs an LCD-sized canvas, JPEG,
                 # protocol frame, or full-resolution Qt queued payload.
@@ -1023,10 +1159,20 @@ class DisplayCard(QFrame):
     def _show_image(self,q):
         if not self.preview_enabled:return
         self.preview_stack.setCurrentWidget(self.preview)
-        self.preview_scale_count+=1;scaled=q.scaled(self.preview.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation);self.qpixmap_count+=1;self.preview.setPixmap(QPixmap.fromImage(scaled));self.footer_thumbnail.setPixmap(QPixmap.fromImage(q.scaled(self.footer_thumbnail.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation)));self.inspector_thumbnail.setPixmap(QPixmap.fromImage(q.scaled(self.inspector_thumbnail.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation)));self.preview.setText("")
+        self._preview_source_image=q.copy();self.preview_scale_count+=1
+        preview_size = self.preview.size()
+        if preview_size.isEmpty() or preview_size.width() <= 0 or preview_size.height() <= 0:
+            preview_size = QSize(*self.stacked_size)
+        scaled=self._preview_source_image.scaled(preview_size,Qt.KeepAspectRatio,Qt.SmoothTransformation);self.qpixmap_count+=1;self.preview.setPixmap(QPixmap.fromImage(scaled));self.footer_thumbnail.setPixmap(QPixmap.fromImage(q.scaled(self.footer_thumbnail.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation)));self.inspector_thumbnail.setPixmap(QPixmap.fromImage(q.scaled(self.inspector_thumbnail.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation)));self.preview.setText("")
+        # Emit updated preview for Home page
+        pix = self.preview.pixmap()
+        if pix and not pix.isNull():
+            self.previewUpdated.emit(pix)
         presented=time.perf_counter()
         if self._preview_presented:self.preview_intervals.append((presented-self._preview_presented[-1])*1000)
         self._preview_presented.append(presented)
+
+    def _clear_preview_image(self):self._preview_source_image=QImage();self.preview.clear()
 
     def actual_preview_fps(self):
         if len(self._preview_presented)<2:return 0.0
@@ -1036,7 +1182,7 @@ class DisplayCard(QFrame):
     def set_preview_enabled(self,enabled):
         self.preview_enabled=bool(enabled)
         if not enabled:
-            self.preview.clear();self.preview.setText("Preview suspended to reduce resource use")
+            self._clear_preview_image();self.preview.setText("Preview suspended to reduce resource use")
             if not self.hardware_started or not self.hardware_sender.enabled:self._stop_scheduler()
         elif self.path:self.refresh()
 
@@ -1099,7 +1245,7 @@ class DisplayCard(QFrame):
 
     def stop(self,coordinated=False):
         if self.coordinator and not coordinated and self.coordinator.coordinate("stop",self):return
-        self.playing=False;self.desired_playback_state="Stopped";self.hardware_started=False;self._update_media_controls();self._stop_scheduler();self.bridge.clear();self.session.stop();self._set_status("Stopped")
+        self.playing=False;self.desired_playback_state="Stopped";self.hardware_started=False;self._update_media_controls();self._stop_scheduler();self.bridge.clear();self.session.stop();self.pipeline.drop_animation_bases();self._set_status("Stopped")
         if self.shared_hub:self.shared_hub.set_enabled(self.device_id,False)
         if self.output_mode_request:self.output_mode_request(self.device_id,OutputMode.STOPPED,False)
 
@@ -1113,7 +1259,7 @@ class DisplayCard(QFrame):
         else:self.timer.stop()
 
     def shutdown(self):
-        self.timer.stop();self.stop(coordinated=True);self.session.clear_media();self.pipeline.clear();self.bridge.clear();self.preview.clear()
+        self.timer.stop();self.stop(coordinated=True);self.session.clear_media();self.pipeline.clear();self.bridge.clear();self._clear_preview_image()
         with self._overlay_lock:
             if self._sensor_overlay is not None:self._sensor_overlay.image.close();self._sensor_overlay=None
 
@@ -1148,7 +1294,7 @@ class DisplayCard(QFrame):
 
     def dropEvent(self,e):
         self._set_drop_highlight(False);urls=e.mimeData().urls()
-        if urls and self.load(Path(urls[0].toLocalFile())):e.acceptProposedAction()
+        if urls and self.show_media(Path(urls[0].toLocalFile())):e.acceptProposedAction()
         else:e.ignore()
 
     def _quality_changed(self,_=None):self._transform_changed();self._fps_changed()
@@ -1177,7 +1323,7 @@ class DisplayCard(QFrame):
     def dragLeaveEvent(self,e):self._set_drop_highlight(False);super().dragLeaveEvent(e)
 
     def _set_drop_highlight(self,active):
-        border="3px solid #6fe7ff" if active else "none";background="#081523" if active else "transparent";self.preview.setProperty("dropActive",bool(active));self.preview.setStyleSheet(f"QLabel{{background:{background};border:{border};border-radius:{8 if self.device_id.endswith('5408') else 12}px;color:#7892a8;padding:2px}}")
+        tokens=theme_tokens(getattr(getattr(self.window(),"settings",None),"theme_name","ONI Blue"));border=f"3px solid {tokens.focus}" if active else "none";background=tokens.surface_hover if active else "transparent";self.preview.setProperty("dropActive",bool(active));self.preview.setStyleSheet(f"QLabel{{background:{background};border:{border};border-radius:{8 if self.device_id.endswith('5408') else 12}px;color:{tokens.text_muted};padding:2px}}")
 
     def fit_preview(self):
         self.auto_preview.setChecked(True);self._update_preview_geometry()
@@ -1193,9 +1339,15 @@ class DisplayCard(QFrame):
             count=max(1,len(getattr(window,"cards",())))
             spacing=getattr(window,"display_splitter",None).handleWidth()*(count-1) if hasattr(window,"display_splitter") else 0
             allocated_width=max(1,(scroll.viewport().width()-spacing)//count)
-        vertical=allocated_width<=920;direction=QBoxLayout.TopToBottom if vertical else QBoxLayout.LeftToRight
+        vertical=allocated_width<=760;direction=QBoxLayout.TopToBottom if vertical else QBoxLayout.LeftToRight
         if self.workspace_layout.direction()!=direction:self.workspace_layout.setDirection(direction)
-        self.unified_inspector.setMaximumWidth(16777215 if vertical else 336)
+        self.unified_inspector.setMaximumWidth(560 if vertical else 336)
+        self.workspace_layout.setAlignment(self.unified_inspector,Qt.AlignHCenter if vertical else Qt.Alignment())
+        compact_header=self.width()<700
+        self.product_photo.setVisible(True);self.product_photo.setFixedSize(58,40) if compact_header else self.product_photo.setFixedSize(110,52)
+        self.vendor_label.setVisible(not compact_header);self.device_spec_label.setVisible(not compact_header)
+        self.media_badge.setVisible(not compact_header);self.header_brightness_label.setVisible(not compact_header);self.header_brightness.setVisible(not compact_header);self.header_overflow.setVisible(not compact_header)
+        self.header_brightness_slider.setFixedWidth(78 if compact_header else 110)
         for button in self.footer_mode_buttons.values():button.setVisible(not vertical)
         self.footer_reset.setVisible(not vertical)
         QTimer.singleShot(0,self._update_preview_geometry)
@@ -1204,20 +1356,16 @@ class DisplayCard(QFrame):
         super().showEvent(event);self.workspace.layout().activate();QTimer.singleShot(0,self._update_preview_geometry);QTimer.singleShot(50,self._update_preview_geometry)
 
     def _update_preview_geometry(self):
-        if getattr(self,"_side_by_side_active",False):
-            self._fit_side_by_side_preview();return
-        ratio=self.size_target[0]/self.size_target[1]
-        available=self.preview_column.contentsRect();available_w=max(280,available.width()-8);available_h=max(105,available.height()-self.preview_footer.sizeHint().height()-18)
-        scale=getattr(self,"preview_scale",100)/100;width=min(available_w,int(available_h*ratio));width=max(280,int(width*scale));height=max(105,int(round(width/ratio)))
-        if height>available_h:height=available_h;width=int(round(height*ratio))
-        self.preview.setFixedSize(width,height);self.preview_stack.setFixedSize(width,height)
-        if hasattr(self,"preview_scale_value"):self.preview_scale_value.setText(f"{getattr(self,'preview_scale',100)}%")
+        window=self.window()
+        if hasattr(window,"_fit_display_previews"):window._fit_display_previews()
+        else:self._apply_physical_preview_size(physical_preview_sizes((self._physical_preview_spec(),),(self._preview_available_extent(),))[0])
+        if hasattr(self,"preview_scale_value"):self.preview_scale_value.setText("Auto")
 
 
 class MainWindow(QMainWindow):
     def __init__(self, discovery_provider=None, startup_discovery=None):
         super().__init__(); self.setWindowTitle("Oni Thermal LCD Control"); self.resize(1440, 860); self.setMinimumSize(820, 560)
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "OniThermalLcd"; self.base = base; self.store = SettingsStore(base / "settings.json"); self.settings = self.store.load(); self.startup = StartupManager()
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "OniThermalLcd"; self.base = base; self.store = SettingsStore(base / "settings.json"); self.settings = self.store.load(); self.startup = StartupManager(); self.set_theme(self.settings.theme_name, persist=False)
         
         root = AtmosphericShell(); root.setObjectName("appShell"); self.setCentralWidget(root); shell = QHBoxLayout(root); shell.setContentsMargins(0, 0, 0, 0); shell.setSpacing(0)
         
@@ -1252,7 +1400,8 @@ class MainWindow(QMainWindow):
             btn.setProperty("fullText", name); btn.setProperty("subtitle", subtitle); btn.setProperty("compactText", icon); btn.setProperty("navTone", str(i % 4)); btn.setToolTip(f"{name} — {subtitle}")
             btn.clicked.connect(lambda _, index=i: self.select_page(index)); self.nav[name] = btn; side.addWidget(btn)
         
-        self.supported_displays_button=QPushButton("Supported Displays");self.supported_displays_button.setObjectName("supportedDisplaysButton");self.supported_displays_button.setToolTip("Browse Oni's hardware support catalog");self.supported_displays_button.clicked.connect(self.open_supported_displays);side.addWidget(self.supported_displays_button);side.addStretch()
+        self.supported_displays_button=QPushButton("Supported Displays");self.supported_displays_button.setObjectName("supportedDisplaysButton");self.supported_displays_button.setToolTip("Browse Oni's hardware support catalog");self.supported_displays_button.clicked.connect(self.open_supported_displays);side.addWidget(self.supported_displays_button)
+        self.studio2_button=QPushButton("Sensor Studio 2");self.studio2_button.setObjectName("supportedDisplaysButton");self.studio2_button.setToolTip("Gauges, graphs and HWiNFO sensors — the second theme editor, also in ONI Celestial");self.studio2_button.clicked.connect(self.open_studio2_window);side.addWidget(self.studio2_button);side.addStretch()
         self.sidebar_brand = QFrame(); self.sidebar_brand.setObjectName("sidebarBrand"); brand_footer = QVBoxLayout(self.sidebar_brand); brand_footer.setContentsMargins(2, 0, 2, 7); brand_footer.setSpacing(0); self.sidebar_art=QLabel(); self.sidebar_art.setObjectName("sidebarArt"); self.sidebar_art.setAlignment(Qt.AlignCenter); art=QPixmap(str(bundled_path("assets/ui/oni-sidebar-guardian.jpg"))); art_focus=art.copy(0,int(art.height()*.06),art.width(),int(art.height()*.58)) if not art.isNull() else art; self.sidebar_art.setPixmap(faded_sidebar_art(art_focus,226,132)); self.sidebar_art.setFixedHeight(132); brand_name = QLabel("ONI"); brand_name.setObjectName("sidebarBrandName"); brand_slogan = QLabel("THERMALRIGHT LCD\nREADY"); brand_slogan.setObjectName("sidebarSlogan"); brand_slogan.setAlignment(Qt.AlignCenter); brand_footer.addWidget(self.sidebar_art); brand_footer.addWidget(brand_name, alignment=Qt.AlignCenter); brand_footer.addWidget(brand_slogan); side.addWidget(self.sidebar_brand)
         self.ultra_low_lbl = QLabel("● Ultra Low Resource"); self.ultra_low_lbl.setObjectName("ultraLowLabel")
         self.version_lbl = QLabel("v1.6.0"); self.version_lbl.setObjectName("versionLabel")
@@ -1333,6 +1482,7 @@ class MainWindow(QMainWindow):
         self.media_page = OniMediaLibraryPage(self)
         self.sensor_theme_workspace = OniSensorThemesWorkspace(self, self._sensor_theme_store())
         self.sensor_theme_editor = self.sensor_theme_workspace.editor
+        self.sensor_theme_editor.apply_application_theme(self.settings.theme_name)
         self.profiles_page = OniProfilesPage(self)
         self.hardware_monitor_page = OniHardwareMonitorPage(self)
         self.performance_page = OniPerformancePage(self)
@@ -1406,6 +1556,34 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0,self.restore_desired_outputs)
 
     def _media_dialog_directory(self): return media_dialog_start_directory(self.settings.last_media_directory, self.base / "media")
+    def _apply_ui_appearance(self):
+        app=QApplication.instance();name=normalize_theme_name(self.settings.theme_name)
+        if app is not None and (app.property("oniThemeName")!=name or app.property("oniEffectsEnabled")!=self.settings.effects_enabled):
+            if app.styleSheet():apply_interaction_effects(app,application_stylesheet(),self.settings.effects_enabled,name)
+            else:app.setProperty("oniThemeName",name);app.setProperty("oniEffectsEnabled",self.settings.effects_enabled)
+            for thumbnail in self.findChildren(DeviceThumbnailLabel):thumbnail._render_thumbnail()
+        if hasattr(self,"sensor_theme_editor"):self.sensor_theme_editor.apply_application_theme(name)
+        self._sync_celestial_shell()
+    def _sync_celestial_shell(self):
+        """ONI Celestial replaces the window shell (navigation rail + Display Studio); other themes keep the approved shell.
+        Only widgets change: LCD sessions, decoders and overlays keep running across the switch."""
+        if not hasattr(self,"pages") or not hasattr(self,"sensor_theme_editor"):return
+        from .themes import CELESTIAL_THEME
+        wanted=normalize_theme_name(self.settings.theme_name)==CELESTIAL_THEME;controller=getattr(self,"celestial_controller",None)
+        if wanted and controller is None:
+            from .celestial import CelestialController
+            controller=self.celestial_controller=CelestialController(self)
+        if controller is None:return
+        if wanted:controller.activate()
+        else:controller.deactivate()
+    def set_theme(self, name, *, persist=False):
+        self.settings.theme_name=normalize_theme_name(name);self._apply_ui_appearance()
+        if hasattr(self,"settings_page") and self.settings_page.theme.currentText()!=self.settings.theme_name:
+            self.settings_page.theme.blockSignals(True);self.settings_page.theme.setCurrentText(self.settings.theme_name);self.settings_page.theme.blockSignals(False)
+        if persist:self.store.save(self.settings)
+    def set_effects_enabled(self, enabled, *, persist=False):
+        self.settings.effects_enabled=bool(enabled);self._apply_ui_appearance()
+        if persist:self.store.save(self.settings)
     def _definition_for_card(self, card): return device_definition(card.device_id)
     def _monitor_layout_names(self, device_id):
         return tuple(dict.fromkeys((*templates(device_id), *self.settings.monitor_layout_library.get(device_id, {}))))
@@ -1429,13 +1607,22 @@ class MainWindow(QMainWindow):
 
     def _add_discovered_display(self, observation: DiscoveredDisplay):
         definition=device_definition(observation.device_id)
-        card=DisplayCard(f"{definition.manufacturer.upper()} · {definition.model}",definition.encoded_size,observation.device_id,media_directory_provider=self._chooser_provider,media_directory_selected=self._chooser_selected)
+        profile=definition.physical_profile
+        card=DisplayCard(f"{definition.manufacturer.upper()} · {definition.model}",definition.encoded_size,observation.device_id,media_directory_provider=self._chooser_provider,media_directory_selected=self._chooser_selected,physical_diagonal_inches=profile.diagonal_inches,model_name=definition.model)
+        card.physical_profile=profile
+        card.preview.setToolTip(geometry_status_text(profile))
+        if profile.diagonal_inches is None:card.device_spec_label.setText(f"{definition.encoded_size[0]} × {definition.encoded_size[1]} · Physical size unknown")
         card.physical_id=observation.stable_id;self.cards.append(card);self.card_by_physical_id[observation.stable_id]=card;self.card_by_id.setdefault(observation.device_id,card);self.display_splitter.addWidget(card)
+        # Connect preview updates to Home page
+        card.previewUpdated.connect(lambda pix, dev_id=observation.device_id: self._on_card_preview_updated(observation.device_id, pix))
         return card
 
     def _remove_display_card(self,card):
         if hasattr(self,"monitor_layouts_active"):self.monitor_layouts_active.pop(card.device_id,None);self._stop_sensor_theme_output(card.device_id)
         card.output_mode_request=None;card.shutdown()
+        if card.device_id.startswith(("thermalright-ref:","community-ref:")):
+            from .reference_runtime import remove_reference_binding
+            remove_reference_binding(card.device_id)
         if getattr(self,"_shutting_down",False):return
         self.cards=[item for item in self.cards if item is not card];self.card_by_physical_id.pop(getattr(card,"physical_id",""),None)
         if self.card_by_id.get(card.device_id) is card:
@@ -1509,18 +1696,45 @@ class MainWindow(QMainWindow):
         card.profileSelected.connect(lambda name,c=card:self.apply_device_profile(name,c.device_id,c));card.profileSaveRequested.connect(lambda name,c=card:self.save_device_profile(name,c.device_id,c));card.profileSaveAsRequested.connect(lambda name,c=card:self.save_device_profile(name,c.device_id,c,save_as=True));card.profileManageRequested.connect(self.open_profiles)
         card.brightness_slider.valueChanged.connect(lambda value,c=card:self._sync_brightness(c,value));card.mediaChanged.connect(lambda _value:self._stop_shared_decode());self._refresh_monitor_template_options(card)
 
+    def _supported_display_live_states(self):
+        active_states={SessionState.PLAYING,SessionState.DISPLAYING,SessionState.RUNNING}
+        states=[]
+        for observation in self.display_lifecycle.observations:
+            card=self.card_by_physical_id.get(observation.stable_id);model="";catalog_key=observation.catalog_key or {"0416:5408":"trofeo-vision-916","0416:5302":"trofeo-vision-686"}.get(observation.device_id,"")
+            try:model=device_definition(observation.device_id).model
+            except KeyError:pass
+            if not catalog_key and observation.device_id.startswith(("thermalright-ref:","community-ref:")):
+                parts=observation.device_id.split(":");catalog_key=parts[1] if len(parts)>1 else ""
+            active=bool(card and card.hardware_started and card.session.state in active_states and card.session._thread and card.session._thread.is_alive())
+            states.append(LiveDisplayState(observation.stable_id,observation.device_id,model,observation.status=="connected",active,catalog_key))
+        return tuple(states)
+
     def open_supported_displays(self):
-        SupportedDisplaysDialog(self).exec()
+        SupportedDisplaysDialog(self,self._supported_display_live_states).exec()
 
     def open_display_manager(self):
         dialog=QDialog(self);dialog.setWindowTitle("Displays");dialog.resize(620,420);layout=QVBoxLayout(dialog);layout.addWidget(QLabel(f"{len(self.cards)} connected display{'s' if len(self.cards)!=1 else ''}"))
         listing=QListWidget();observations=self.display_lifecycle.observations
         for item in observations:
-            definition=item.definition;text=f"{definition.manufacturer} · {definition.model} · {definition.encoded_size[0]}×{definition.encoded_size[1]} · {item.status.title()}"
+            try:
+                definition=item.definition;text=f"{definition.manufacturer} · {definition.model} · {definition.encoded_size[0]}×{definition.encoded_size[1]} · {item.status.title()}"
+            except ValueError:
+                label=item.catalog_key or item.device_id;text=f"{label} · {item.status.replace('-', ' ').title()}"
             if item.detail:text+=f"\n{item.detail}"
-            listing.addItem(text)
+            row=QListWidgetItem(text);row.setData(Qt.UserRole,item);listing.addItem(row)
         if not observations:listing.addItem("No supported LCD detected")
-        layout.addWidget(listing);buttons=QDialogButtonBox(QDialogButtonBox.Close);scan=buttons.addButton("Scan / Refresh",QDialogButtonBox.ActionRole);supported=buttons.addButton("Supported Displays",QDialogButtonBox.ActionRole);scan.clicked.connect(lambda:(self.scan_for_displays(),dialog.accept()));supported.clicked.connect(self.open_supported_displays);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons);dialog.exec()
+        layout.addWidget(listing);buttons=QDialogButtonBox(QDialogButtonBox.Close);activate=buttons.addButton("Activate Experimental Display…",QDialogButtonBox.ActionRole);activate.setEnabled(False);scan=buttons.addButton("Scan / Refresh",QDialogButtonBox.ActionRole);supported=buttons.addButton("Supported Displays",QDialogButtonBox.ActionRole)
+        def selected_changed(current,_previous=None):
+            observation=current.data(Qt.UserRole) if current is not None else None;activate.setEnabled(bool(observation and observation.status=="confirmation-required" and observation.activation_key))
+        def activate_selected():
+            current=listing.currentItem();observation=current.data(Qt.UserRole) if current is not None else None
+            if observation is None or observation.status!="confirmation-required" or not observation.activation_key:return
+            warning=("This is an Experimental community display. ONI will perform the model-specific identification handshake and may then send display frames. "
+                     "The device is not physically verified by the ONI project. Cancel leaves the device untouched.\n\nActivate this exact connected device?")
+            if QMessageBox.warning(dialog,"Confirm Experimental Display",warning,QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:return
+            from .community_activation import COMMUNITY_ACTIVATIONS
+            COMMUNITY_ACTIVATIONS.approve(observation.stable_id,observation.activation_key);dialog.accept();self.scan_for_displays()
+        listing.currentItemChanged.connect(selected_changed);activate.clicked.connect(activate_selected);scan.clicked.connect(lambda:(self.scan_for_displays(),dialog.accept()));supported.clicked.connect(self.open_supported_displays);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons);dialog.exec()
 
     # --- YAN YANA / ALT ALTA MOD DEĞİŞTİRİCİSİ ---
     def set_display_layout(self,layout):
@@ -1538,7 +1752,10 @@ class MainWindow(QMainWindow):
                 self.layout_selector.blockSignals(True);self.layout_selector.setCurrentIndex(idx);self.layout_selector.blockSignals(False)
 
     def swap_display_order(self):
-        self.settings.display_order=list(reversed(self.settings.display_order));self._rebuild_display_splitter()
+        visible_ids=[card.device_id for card in self.cards]
+        current=[device_id for device_id in self.settings.display_order if device_id in visible_ids]
+        current.extend(device_id for device_id in visible_ids if device_id not in current)
+        self.settings.display_order=list(reversed(current));self.store.save(self.settings);self._rebuild_display_splitter()
 
     def toggle_sidebar(self):
         self.set_sidebar_expanded(not self._sidebar_expanded)
@@ -1549,6 +1766,7 @@ class MainWindow(QMainWindow):
         self.brand_lbl.setVisible(expanded)
         self.sidebar_brand.setVisible(expanded)
         self.supported_displays_button.setText("Supported Displays" if expanded else "◫");self.supported_displays_button.setToolTip("Supported Displays")
+        if hasattr(self,"studio2_button"):self.studio2_button.setText("Sensor Studio 2" if expanded else "S2")
         for button in self.nav.values():
             button.setText((f"{button.property('compactText')}  {button.property('fullText')}\n     {button.property('subtitle')}") if expanded else str(button.property("compactText")))
             button.setToolTip(
@@ -1688,8 +1906,8 @@ class MainWindow(QMainWindow):
         if hasattr(self,"performance_box") and self.performance_box.currentText()!=name:self.performance_box.setCurrentText(name)
         if hasattr(self,"performance_description"):self.performance_description.setText(f"{mode.description}\nSensor interval: {mode.sensor_interval_ms} ms · Diagnostics interval: {mode.diagnostics_interval_ms} ms · Logging: {mode.log_level}")
         for card in self.cards:card.set_resource_mode(mode)
-        if name=="Game Mode":os.environ["ONI_LCD_HW_DECODE"]="d3d11va"
-        elif not self.settings.hardware_decode:os.environ.pop("ONI_LCD_HW_DECODE",None)
+        if self.settings.hardware_decode:os.environ["ONI_LCD_HW_DECODE"]="d3d11va"
+        else:os.environ.pop("ONI_LCD_HW_DECODE",None)
         self.mode_badge.setText(name if self.settings.sidebar_expanded else "●");self.mode_badge.setToolTip(name);self._update_preview_visibility()
 
     def open_monitor_designer(self):
@@ -1750,7 +1968,15 @@ class MainWindow(QMainWindow):
         self.settings.preview_scales.update({card.device_id:card.preview_scale for card in self.cards});self.settings.advanced_expanded.update({card.device_id:card.advanced_toggle.isChecked() for card in self.cards})
         self._shutting_down=True
         for timer in self.findChildren(QTimer):timer.stop()
-        self.monitor_layouts_active.clear();self._shutdown_sensor_theme_runtime();self._stop_shared_decode();self.display_lifecycle.clear();self.store.save(self.settings);self.tray.hide();self.tray.setContextMenu(None)
+        editor=getattr(self,"sensor_theme_editor",None)
+        if editor is not None:editor.stop_media()   # the Studio background decoder (it may be playing in the Celestial Studio)
+        self.monitor_layouts_active.clear();self._shutdown_sensor_theme_runtime();self._stop_shared_decode();self.display_lifecycle.clear();self.monitor_service.close();self.store.save(self.settings);self.tray.hide();self.tray.setContextMenu(None)
+
+    def _join_display_scans(self,budget):
+        deadline=time.monotonic()+budget
+        for thread in list(getattr(self,"_display_scan_threads",{}).values()):
+            if thread is threading.current_thread():continue
+            thread.join(max(0.0,deadline-time.monotonic()))
 
     def closeEvent(self,event):
         if self.settings.close_button_behavior=="minimize_to_tray" and not self._force_exit:event.ignore();self.hide();return
@@ -1769,7 +1995,8 @@ class MainWindow(QMainWindow):
             if mode==OutputMode.STOPPED and card.path:mode=OutputMode.MEDIA
             if mode==OutputMode.HARDWARE_MONITOR:
                 if not self._restore_sensor_theme_output(card):self.start_monitor_layout(card.device_id,self._saved_monitor_layout(card))
-            elif mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:self.start_monitor_overlay(card.device_id,self._saved_monitor_layout(card))
+            elif mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
+                if not self._restore_sensor_theme_output(card):self.start_monitor_overlay(card.device_id,self._saved_monitor_layout(card))
             elif mode==OutputMode.MEDIA and card.path:card.play(coordinated=True)
             elif not card.path:card._set_status("Media missing","Saved source is unavailable")
 
@@ -1820,8 +2047,14 @@ class MainWindow(QMainWindow):
         self._stop_shared_decode()
         for card in cards:card._stop_scheduler()
         targets=[card.output_rate(animated=True).fps or video_transport_target(card.device_id,card.quality_box.currentText()) for card in cards]
-        cover=any(card.mode.currentText() in {FitMode.FILL.value,FitMode.CROP.value} or card.zoom_box.value()>1 or card.pan_x_box.value()!=0 or card.pan_y_box.value()!=0 for card in cards)
-        source=open_frame_source(cards[0].path,decode_size=(1920,480),output_fps=max(targets),decode_cover=cover,decoder_backend="pyav");self.shared_hub=SharedFrameScheduler(source,{card.device_id:card._deliver_frame for card in cards},max(targets),epoch)
+        # One external FFmpeg decodes for both LCDs (whole picture; each LCD fits/moves it itself). Decoding a 4K HEVC
+        # file inside ONI (PyAV) cost ~160 % CPU in the GUI process and starved the window when Sync + Play started;
+        # the helper process costs ONI ~50 %. PyAV stays as the fallback when FFmpeg is unavailable.
+        source=open_frame_source(cards[0].path,loop=getattr(cards[0],"media_loop",True),decode_size=(1920,480),output_fps=max(targets),decode_cover="free")
+        if str(getattr(source,"backend","")).startswith("CPU fallback (OpenCV"):
+            source.close();cover="free" if any(card._decode_cover()=="free" for card in cards) else any(card._decode_cover() for card in cards)
+            source=open_frame_source(cards[0].path,decode_size=(1920,480),output_fps=max(targets),decode_cover=cover,decoder_backend="pyav")
+        self.shared_hub=SharedFrameScheduler(source,{card.device_id:card._deliver_frame for card in cards},max(targets),epoch)
         for card in cards:card.shared_hub=self.shared_hub
         self.shared_hub.start();return True
 
@@ -1883,7 +2116,8 @@ class MainWindow(QMainWindow):
         runtime=getattr(self,"sensor_theme_runtime",None)
         if runtime is None:
             runtime=SensorThemeOutputRuntime();self.sensor_theme_runtime=runtime;self._sensor_theme_leases={}
-            self.sensor_theme_timer=QTimer(self);self.sensor_theme_timer.timeout.connect(self.render_sensor_theme_outputs)
+            # Precise: a coarse Windows timer rounds 100 ms up to ~109 ms (15.6 ms ticks), so 10 FPS themes ran at ~9.1 FPS.
+            self.sensor_theme_timer=QTimer(self);self.sensor_theme_timer.setTimerType(Qt.PreciseTimer);self.sensor_theme_timer.timeout.connect(self.render_sensor_theme_outputs)
         return runtime
 
     def _sensor_theme_runtime_state(self,device_id):
@@ -1896,7 +2130,8 @@ class MainWindow(QMainWindow):
         states=[runtime.state(device_id) for device_id in runtime.active_device_ids if runtime.needs_updates(device_id)] if runtime else []
         states=[state for state in states if state is not None]
         if not states:timer.stop();return
-        timer.setInterval(max(16,int(1000/max(state.fps for state in states))))
+        interval=max(16,int(1000/max(state.fps for state in states)))
+        if timer.interval()!=interval:timer.setInterval(interval)
         if not timer.isActive():timer.start()
 
     def _refresh_sensor_theme_editor_status(self):
@@ -1906,6 +2141,11 @@ class MainWindow(QMainWindow):
         names={"0416:5408":"Display 1","0416:5302":"Display 2"}
         editor.set_active_status("Active · "+", ".join(names.get(item,item) for item in active) if active else "Not active")
 
+    def _on_card_preview_updated(self, device_id, pixmap):
+        """Called when a DisplayCard emits a new preview pixmap."""
+        if hasattr(self, "home_page") and self.home_page is not None:
+            self.home_page.update_preview_for_device(device_id, pixmap)
+
     def apply_sensor_theme(self,theme,asset_root,target_ids,fps):
         targets=tuple(device_id for device_id in target_ids if device_id in self.card_by_id)
         if not targets:raise ValueError("no supported target display selected")
@@ -1914,15 +2154,37 @@ class MainWindow(QMainWindow):
         labels={"0416:5408":"Display 1","0416:5302":"Display 2"}
         return f"Active · {theme.name} · {', '.join(labels[item] for item in targets)} · {int(fps)} FPS"
 
-    def _start_sensor_theme_output(self,device_id,theme,asset_root,fps,persisted_theme_id,save=True):
+    def apply_sensor_theme_overlay(self,theme,asset_root,target_ids,fps):
+        targets=tuple(device_id for device_id in target_ids if device_id in self.card_by_id)
+        if not targets:raise ValueError("no supported target display selected")
+        activated=[]
+        for device_id in targets:
+            if self._start_sensor_theme_output(device_id,theme,asset_root,fps,theme.id,save=False,mode=OutputMode.MEDIA_WITH_SENSOR_OVERLAY):activated.append(device_id)
+        if not activated:raise ValueError("choose media before enabling Sensor Theme + Media")
+        self.store.save(self.settings);self._refresh_sensor_theme_editor_status()
+        return f"Sensor + Media · {theme.name} · {len(activated)} display{'s' if len(activated)!=1 else ''}"
+
+    def _start_sensor_theme_output(self,device_id,theme,asset_root,fps,persisted_theme_id,save=True,mode=OutputMode.HARDWARE_MONITOR):
         fps=int(fps)
         if fps not in SENSOR_THEME_FPS:fps=2
-        runtime=self._ensure_sensor_theme_runtime();card=self.card_by_id[device_id]
-        runtime.apply(device_id,theme,asset_root=asset_root,fps=fps,persisted_theme_id=persisted_theme_id)
+        mode=OutputMode(mode);runtime=self._ensure_sensor_theme_runtime();card=self.card_by_id[device_id]
+        media=theme_media.media_path(theme,asset_root) if getattr(theme,"background_media","") else None
+        if media is not None and media.is_file() and media_background_kind(media.name) in {"gif","video"}:
+            # A theme with an animated background: the card plays the media through the normal media pipeline and the
+            # theme's sensor layers are composited on top as the overlay (independent media and sensor rates).
+            if card.path!=media and not card.load(media):raise ValueError(f"could not load theme media: {media.name}")
+            # The theme defines the composition: same fit as the editor, no leftover pan/zoom/rotation from earlier media.
+            card.media_loop=bool(getattr(theme,"background_media_loop",True))   # the theme's Loop setting applies to the LCD too
+            card.mode.setCurrentText(theme_media.OUTPUT_FIT_MODES.get(theme.background_fit,"Fill"));card.pan_x_box.setValue(0);card.pan_y_box.setValue(0);card.zoom_box.setValue(1.0);card.rotation.setCurrentIndex(0)
+            mode=OutputMode.MEDIA_WITH_SENSOR_OVERLAY
+        if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY and not card.path:card._set_status("Choose media before enabling sensor overlay");return False
+        opacity=float(self.settings.sensor_theme_overlay_opacity.get(device_id,1.0))
+        runtime.apply(device_id,theme,asset_root=asset_root,fps=fps,persisted_theme_id=persisted_theme_id,output_mode=mode.value,overlay_opacity=opacity)
         try:
             snapshot=self.monitor_service.poll();image=runtime.render_due(device_id,snapshot.values)
             if image is None:raise RuntimeError(runtime.state(device_id).last_error or "Sensor Theme did not produce an initial frame")
-            prepared,encoded=card.pipeline.prepare_image(image,device_id,FitMode.FIT,0,QUALITY_PROFILES[card.quality_box.currentText()],0,0,1.0,card.brightness_slider.value())
+            if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:overlay=cache_overlay(image,card.pipeline.TARGETS[device_id]);prepared=encoded=None
+            else:prepared,encoded=card.pipeline.prepare_image(image,device_id,FitMode.FIT,0,QUALITY_PROFILES[card.quality_box.currentText()],0,0,1.0,card.brightness_slider.value())
         except Exception:
             runtime.stop(device_id)
             raise
@@ -1930,14 +2192,29 @@ class MainWindow(QMainWindow):
             if "image" in locals() and image is not None:image.close()
         self.monitor_layouts_active.pop(device_id,None);self._monitor_value_keys.pop(device_id,None)
         if not self.monitor_layouts_active:self.monitor_timer.stop()
-        lease=self.set_output_mode(device_id,OutputMode.HARDWARE_MONITOR);self._sensor_theme_leases[device_id]=lease
-        self._set_card_output_selection(card,OutputMode.HARDWARE_MONITOR)
+        if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
+            with card._overlay_lock:old=card._sensor_overlay;card._sensor_overlay=overlay
+            # The replaced overlay is not closed here: a media decoder thread may be compositing it right now (GIF/photo
+            # frames composite overlay.image). Dropping the reference lets it be freed once that frame is done.
+        lease=self.set_output_mode(device_id,mode)
+        if runtime.state(device_id) is None:runtime.apply(device_id,theme,asset_root=asset_root,fps=fps,persisted_theme_id=persisted_theme_id,output_mode=mode.value,overlay_opacity=opacity)
+        self._sensor_theme_leases[device_id]=lease
+        self._set_card_output_selection(card,mode)
         card.desired_playback_state="Playing";card.playing=True;card.hardware_started=bool(card.hardware_sender.enabled)
-        card.session.set_refresh_interval(1/fps)
-        if card.hardware_sender.enabled:card.session.set_media(encoded);card.session.play()
-        if card.window_visible and prepared.canvas is not None:card._preview_media_path=None;card._show_image(card._qimage(prepared.canvas))
-        if prepared.canvas is not None:prepared.canvas.close()
-        self.settings.output_modes[device_id]=OutputMode.HARDWARE_MONITOR.value
+        if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY and card.media_kind is not MediaKind.PHOTO:
+            # Animated media keeps its own output rate (the overlay layer refreshes at the sensor rate independently).
+            # play() below may only resume an already-running decoder, which does not re-apply the media rate.
+            card.session.set_refresh_interval(resolve_output_rate(card.fps.currentText(),device_id,animated=True,quality_profile=card.quality_profile).interval_seconds)
+        else:card.session.set_refresh_interval(1/fps)
+        if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
+            # play() treats playing+hardware_started as "already running" and only resumes an existing decoder;
+            # the flags above were just set, so clear playing to let play() start (or resume) the media decoder.
+            card.playing=False;card.play(coordinated=True)
+        else:
+            if card.hardware_sender.enabled:card.session.set_media(encoded);card.session.play()
+            if prepared.canvas is not None:card._preview_media_path=None;card._show_image(card._qimage(prepared.canvas))
+            if prepared.canvas is not None:prepared.canvas.close()
+        self.settings.output_modes[device_id]=mode.value
         self.settings.sensor_theme_ids[device_id]=persisted_theme_id
         self.settings.sensor_theme_fps[device_id]=fps
         if save:self.store.save(self.settings)
@@ -1948,7 +2225,7 @@ class MainWindow(QMainWindow):
     def _restore_sensor_theme_output(self,card):
         theme_id=self.settings.sensor_theme_ids.get(card.device_id,"")
         if not theme_id:return False
-        try:stored=self._sensor_theme_store().get(theme_id)
+        try:stored=self._load_output_theme(theme_id)
         except Exception:
             card._output_lease=card.output_ownership.transition(OutputMode.STOPPED);card.desired_playback_state="Stopped";card.playing=False;card.hardware_started=False
             card.output_selector.blockSignals(True);index=card.output_selector.findData(OutputMode.STOPPED.value)
@@ -1957,7 +2234,36 @@ class MainWindow(QMainWindow):
             card._set_status("Sensor theme missing",f"Saved theme '{theme_id}' is unavailable")
             return True
         fps=int(self.settings.sensor_theme_fps.get(card.device_id,2))
-        return self._start_sensor_theme_output(card.device_id,stored.theme,stored.root,fps,theme_id,save=False)
+        mode=OutputMode(self.settings.output_modes.get(card.device_id,OutputMode.HARDWARE_MONITOR.value))
+        return self._start_sensor_theme_output(card.device_id,stored.theme,stored.root,fps,theme_id,save=False,mode=mode)
+
+    def open_hwinfo_sensors(self):
+        """HWiNFO status, activation and the HWiNFO sensor list (choices are shared by every ONI editor)."""
+        from .hwinfo_dialog import HwinfoSensorsDialog
+        dialog=HwinfoSensorsDialog(self);dialog.exec()
+        if hasattr(self,"monitor_service"):self.rescan_sensors()
+
+    def open_studio2_window(self):
+        """Sensor Studio 2 for the classic themes (Celestial shows it as a page); one window, created on first use."""
+        dialog=getattr(self,"_studio2_dialog",None)
+        if dialog is None:
+            from .studio2.editor import Studio2EditorPage
+            dialog=self._studio2_dialog=QDialog(self);dialog.setWindowTitle("Sensor Studio 2");dialog.resize(1500,920);layout=QVBoxLayout(dialog);layout.setContentsMargins(8,8,8,8)
+            layout.addWidget(Studio2EditorPage(self,self._studio2_store(),live_value_provider=lambda:self.monitor_service.poll()))
+        dialog.show();dialog.raise_();dialog.activateWindow()
+    def _studio2_store(self):
+        store=getattr(self,"_studio2_store_instance",None)
+        if store is None:
+            from .studio2.store import Studio2Store
+            store=self._studio2_store_instance=Studio2Store()
+        return store
+
+    def _load_output_theme(self,theme_id):
+        """A saved LCD theme of either engine: classic sensor theme, or a Studio 2 document ("studio2:<id>")."""
+        if theme_id.startswith("studio2:"):
+            from types import SimpleNamespace
+            theme,root=self._studio2_store().theme(theme_id);return SimpleNamespace(theme=theme,root=root)
+        return self._sensor_theme_store().get(theme_id)
 
     def _stop_sensor_theme_output(self,device_id):
         runtime=getattr(self,"sensor_theme_runtime",None)
@@ -1981,18 +2287,30 @@ class MainWindow(QMainWindow):
         except Exception:values=()
         for device_id in tuple(runtime.active_device_ids):
             state=runtime.state(device_id);card=self.card_by_id.get(device_id);lease=getattr(self,"_sensor_theme_leases",{}).get(device_id)
-            if state is None or card is None or lease is None or not card.output_ownership.accepts(lease,OutputMode.HARDWARE_MONITOR):continue
+            if state is None or card is None or lease is None:continue
+            mode=OutputMode(state.output_mode)
+            if not card.output_ownership.accepts(lease,mode):continue
             image=runtime.render_due(device_id,values)
             if image is None:
                 if state.last_error:card._set_status("Sensor theme error",state.last_error)
                 continue
             prepared=None
             try:
-                prepared,encoded=card.pipeline.prepare_image(image,device_id,FitMode.FIT,0,QUALITY_PROFILES[card.quality_box.currentText()],0,0,1.0,card.brightness_slider.value())
-                if not card.output_ownership.accepts(lease,OutputMode.HARDWARE_MONITOR):continue
-                if card.hardware_sender.enabled:
-                    card.session.set_media(encoded);card.session.play();card.hardware_started=True
-                if card.window_visible and prepared.canvas is not None:card._preview_media_path=None;card._show_image(card._qimage(prepared.canvas))
+                if mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
+                    overlay=cache_overlay(image,card.pipeline.TARGETS[device_id])
+                    with card._overlay_lock:old=card._sensor_overlay;card._sensor_overlay=overlay
+                    # not closed: an in-flight GIF frame may still be compositing it (freed with the last reference)
+                    if card.path and card.media_kind is MediaKind.PHOTO:card.refresh()
+                else:
+                    prepared,encoded=card.pipeline.prepare_image(image,device_id,FitMode.FIT,0,QUALITY_PROFILES[card.quality_box.currentText()],0,0,1.0,card.brightness_slider.value())
+                    if not card.output_ownership.accepts(lease,OutputMode.HARDWARE_MONITOR):continue
+                    if card.hardware_sender.enabled:card.session.set_media(encoded);card.session.play();card.hardware_started=True
+                    # Always update preview for sensor themes (needed for Home page), not just when window is visible.
+                    # _show_image() drops the image while previews are suspended (minimized / tray), so the thumbnail +
+                    # QImage conversion is skipped then: ~40 % of this loop's CPU; the next frame refills it on restore.
+                    if prepared.canvas is not None:
+                        card._preview_media_path=None
+                        if card.preview_enabled:card._show_image(card._qimage(prepared.canvas))
                 card.playing=True;card.desired_playback_state="Playing"
             except Exception as exc:
                 state.error_count+=1;state.last_error=str(exc);card._set_status("Sensor theme error",str(exc))
@@ -2016,7 +2334,7 @@ class MainWindow(QMainWindow):
             card._set_status("Sensor overlay error",str(exc));return False
         with card._overlay_lock:
             old=card._sensor_overlay;card._sensor_overlay=overlay
-        if old is not None:old.image.close()
+        del old  # never closed while a decoder thread may still composite it
         lease=self.set_output_mode(device_id,OutputMode.MEDIA_WITH_SENSOR_OVERLAY);self._set_card_output_selection(card,OutputMode.MEDIA_WITH_SENSOR_OVERLAY);self.settings.output_modes[device_id]=OutputMode.MEDIA_WITH_SENSOR_OVERLAY.value;card.desired_playback_state="Playing";self.monitor_layouts_active[device_id]=(layout,renderer,lease,OutputMode.MEDIA_WITH_SENSOR_OVERLAY);self.store.save(self.settings);self.monitor_timer.start();card.play(coordinated=True);return True
 
     def _output_selection_changed(self,card):
@@ -2027,7 +2345,8 @@ class MainWindow(QMainWindow):
         self.settings.output_modes[card.device_id]=mode.value;self.settings.monitor_templates[card.device_id]=card.monitor_template.currentText()
         if mode==OutputMode.HARDWARE_MONITOR:
             if not self._restore_sensor_theme_output(card):self.start_monitor_layout(card.device_id,self._monitor_layout_by_name(card.device_id,card.monitor_template.currentText()))
-        elif mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:self.start_monitor_overlay(card.device_id,self._monitor_layout_by_name(card.device_id,card.monitor_template.currentText()))
+        elif mode==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
+            if not self._restore_sensor_theme_output(card):self.start_monitor_overlay(card.device_id,self._monitor_layout_by_name(card.device_id,card.monitor_template.currentText()))
         elif mode==OutputMode.MEDIA:
             self.set_output_mode(card.device_id,mode)
             if previous not in {OutputMode.MEDIA,OutputMode.MEDIA_WITH_SENSOR_OVERLAY} and card.path and card.media_kind is not MediaKind.PHOTO and not card.shared_hub:card._render_first_media_preview()
@@ -2089,7 +2408,7 @@ class MainWindow(QMainWindow):
             if previous==OutputMode.MEDIA_WITH_SENSOR_OVERLAY:
                 with card._overlay_lock:
                     old=card._sensor_overlay;card._sensor_overlay=None
-                if old is not None:old.image.close()
+                del old  # never closed while a decoder thread may still composite it
             if not self.monitor_layouts_active:self.monitor_timer.stop()
         if stop_previous and mode==OutputMode.HARDWARE_MONITOR:
             if card.shared_hub:card.shared_hub.set_enabled(device_id,False)
@@ -2118,7 +2437,7 @@ class MainWindow(QMainWindow):
                 rendered=renderer.render_overlay(raw);overlay=cache_overlay(rendered,card.pipeline.TARGETS[device_id]);rendered.close()
                 with card._overlay_lock:
                     old=card._sensor_overlay;card._sensor_overlay=overlay
-                if old is not None:old.image.close()
+                del old  # never closed while a decoder thread may still composite it
                 if card.path and card.media_kind is MediaKind.PHOTO:card.refresh()
                 continue
             image=renderer.render(raw);prepared,encoded=card.pipeline.prepare_image(image,device_id,quality=QUALITY_PROFILES[card.quality_box.currentText()],brightness=card.brightness_slider.value());self.monitor_jpeg_encodes+=1;image.close()
@@ -2189,7 +2508,7 @@ class MainWindow(QMainWindow):
     def refresh_sensor_diagnostics(self):
         if not hasattr(self,"monitor_service") or not hasattr(self,"sensor_diagnostic_summary"):return
         d=self.monitor_service.diagnostics();snapshot=self.monitor_service.snapshot;available={v.definition.qualified_id for v in snapshot.values} if snapshot else set();visible={e.sensor_id for layout,_,_,_ in self.monitor_layouts_active.values() for e in layout.elements if e.sensor_id};unresolved=sorted(x for x in visible if x not in available and ":" in x)
-        providers="\n".join(f"{x['name']} {x['version']}: {'detected' if x['available'] else 'unavailable'} · {x['values_read']} readings · {x['latency_ms']:.2f} ms"+(f" · {x['last_error']}" if x['last_error'] else "") for x in d["providers"])
+        providers="\n".join(f"{x['name']} {x['version']}: {x.get('health','available' if x['available'] else 'unavailable')} · {x['values_read']} readings · {x['latency_ms']:.2f} ms"+(f" · {x['last_error']}" if x['last_error'] else "") for x in d["providers"])
         self.sensor_diagnostic_summary.setText(f"Sensor snapshot generation: {d['generation']}\nMapped readings: {d['mapped_sensor_count']}\nLast successful poll: {d['last_success_timestamp'] or 'none'}\nVisible bindings: {len(visible)} · unresolved exact bindings: {', '.join(unresolved) or 'none'}\n{providers or 'Providers have not been polled'}")
 
     def retry_conflicts(self):
@@ -2203,7 +2522,9 @@ class MainWindow(QMainWindow):
 
     def apply_device_profile(self,name,device_id,card):
         profile=self.settings.profiles.get(name,{}).get(device_id)
-        if profile:card.apply_profile(profile)
+        if profile:
+            if profile.sensor_theme_id:self.settings.sensor_theme_ids[device_id]=profile.sensor_theme_id;self.settings.sensor_theme_fps[device_id]=profile.sensor_theme_fps;self.settings.sensor_theme_overlay_opacity[device_id]=profile.theme_overlay_opacity
+            card.apply_profile(profile)
 
     def _refresh_profile_boxes(self,name=None):
         selected=name or self.settings.active_profile
@@ -2221,7 +2542,9 @@ class MainWindow(QMainWindow):
                 if answer!=QMessageBox.Yes:return
                 overwrite=True
             source_profile=self.settings.active_profile;profile_layout=self.settings.monitor_layouts.get(source_profile,{}).get(device_id)
-            save_profile_record(self.settings,name,device_id,card.profile(),overwrite=overwrite)
+            record=card.profile();state=self._sensor_theme_runtime_state(device_id)
+            if state:record.sensor_theme_id=state.persisted_theme_id;record.sensor_theme_fps=state.fps;record.theme_overlay_opacity=state.overlay_opacity
+            save_profile_record(self.settings,name,device_id,record,overwrite=overwrite)
             if profile_layout:self.settings.monitor_layouts.setdefault(name,{})[device_id]=deepcopy(profile_layout)
             self.store.save(self.settings);self._refresh_profile_boxes(name);card.status.setText(f"{name} profile saved for this display")
         except (ValueError,OverflowError,FileExistsError) as exc:QMessageBox.warning(self,"Profile not saved",str(exc))
@@ -2242,6 +2565,15 @@ class MainWindow(QMainWindow):
         visible=self.isVisible() and not self.isMinimized()
         for card in self.cards:card.set_window_visible(visible)
         self._update_preview_visibility()
+        if visible:self._refresh_visible_pages()
+
+    def _refresh_visible_pages(self):
+        """Pages skip their periodic refresh while the window is minimized or hidden; catch up the moment it is shown."""
+        for page in (getattr(self,"home_page",None),getattr(self,"performance_page",None)):
+            if page is not None and page.isVisible():page.refresh()
+        controller=getattr(self,"celestial_controller",None);shell=getattr(controller,"shell",None) if controller is not None and getattr(controller,"active",False) else None
+        current=shell.stack.currentWidget() if shell is not None else None
+        if current is not None and current.isVisible() and callable(getattr(current,"refresh",None)):current.refresh()
 
     def showEvent(self,event):super().showEvent(event);QTimer.singleShot(0,self._apply_window_visibility)
 
@@ -2258,7 +2590,9 @@ class MainWindow(QMainWindow):
             process=psutil.Process();tree=[process]+process.children(recursive=True);rss=round(sum(item.memory_info().rss for item in tree)/1048576,1);os_threads=sum(item.num_threads() for item in tree);children=len(tree)-1;logical=max(1,psutil.cpu_count() or 1);total_cpu=round(sum(item.cpu_percent(None) for item in tree)/logical,3);processes=[{"pid":item.pid,"parent_pid":item.ppid(),"name":item.name(),"rss_mb":round(item.memory_info().rss/1048576,1),"threads":item.num_threads()} for item in tree]
         except Exception:rss="unavailable";os_threads="unavailable";children="unavailable";total_cpu="sampling";processes=[]
         diagnostics=[card.runtime_diagnostics() for card in self.cards];shared=getattr(self,"shared_hub",None);shared_active=bool(shared and shared.scheduler.is_active)
-        return {"pid":os.getpid(),"total_oni_cpu_percent_normalized":total_cpu,"total_oni_ram_mb":rss,"total_oni_gpu_percent":"unavailable without Windows engine counters","oni_process_count":children+1 if isinstance(children,int) else children,"process_tree_thread_count":os_threads,"child_process_count":children,"processes":processes,"shared_decoder":shared_active,"shared_decoder_backend":getattr(shared.source,"backend","None") if shared else "None","scheduler_count":sum(x["scheduler_count"] for x in diagnostics)+int(shared_active),"active_playback_workers":sum(x["playback_workers"] for x in diagnostics)+(shared.active_workers if shared else 0),"active_timers":sum(1 for x in self.findChildren(QTimer) if x.isActive()),"active_decoders":sum(x["decoder_active"] for x in diagnostics)+int(shared_active),"active_display_sessions":sum(x["display_session_active"] for x in diagnostics),"decoded_queue_sizes":[x["decoded_queue_size"] for x in diagnostics],"transport_queue_sizes":[x["transport_queue_size"] for x in diagnostics],"gui_preview_presented_fps":[round(x.actual_preview_fps(),2) for x in self.cards],"physical_lcd_completed_fps":[round(x.actual_fps(),2) for x in self.cards],"retained_full_resolution_frames":sum(x["retained_full_resolution_frames"] for x in diagnostics),"metrics_history_lengths":[x["metrics_history_length"] for x in diagnostics],"cache_sizes":[x["cache_size"] for x in diagnostics],"preview_pending":[x["preview_pending"] for x in diagnostics]}
+        try:from .windows_hid import native_batch_status;native_hid=native_batch_status()
+        except Exception:native_hid="unavailable"
+        return {"pid":os.getpid(),"openblas_threads":os.environ.get("OPENBLAS_NUM_THREADS","library default"),"native_hid_batch":native_hid,"total_oni_cpu_percent_normalized":total_cpu,"total_oni_ram_mb":rss,"total_oni_gpu_percent":"unavailable without Windows engine counters","oni_process_count":children+1 if isinstance(children,int) else children,"process_tree_thread_count":os_threads,"child_process_count":children,"processes":processes,"shared_decoder":shared_active,"shared_decoder_backend":getattr(shared.source,"backend","None") if shared else "None","scheduler_count":sum(x["scheduler_count"] for x in diagnostics)+int(shared_active),"active_playback_workers":sum(x["playback_workers"] for x in diagnostics)+(shared.active_workers if shared else 0),"active_timers":sum(1 for x in self.findChildren(QTimer) if x.isActive()),"active_decoders":sum(x["decoder_active"] for x in diagnostics)+int(shared_active),"active_display_sessions":sum(x["display_session_active"] for x in diagnostics),"decoded_queue_sizes":[x["decoded_queue_size"] for x in diagnostics],"transport_queue_sizes":[x["transport_queue_size"] for x in diagnostics],"gui_preview_presented_fps":[round(x.actual_preview_fps(),2) for x in self.cards],"physical_lcd_completed_fps":[round(x.actual_fps(),2) for x in self.cards],"retained_full_resolution_frames":sum(x["retained_full_resolution_frames"] for x in diagnostics),"metrics_history_lengths":[x["metrics_history_length"] for x in diagnostics],"cache_sizes":[x["cache_size"] for x in diagnostics],"preview_pending":[x["preview_pending"] for x in diagnostics]}
 
     def exit_application(self):self._force_exit=True;self.shutdown();self.close();QApplication.instance().quit()
 
@@ -2270,13 +2604,15 @@ class MainWindow(QMainWindow):
         orientation=Qt.Horizontal if self.settings.display_layout=="side_by_side" else Qt.Vertical
         self.display_splitter.setOrientation(orientation)
         stacked=orientation==Qt.Vertical
+        stacked_card_min=470
         for card in self.cards:
             card.set_layout_mode(not stacked)
-            card.setMinimumHeight(350 if stacked else 0);card.setMaximumHeight(16777215);card.setSizePolicy(QSizePolicy.Expanding if stacked else QSizePolicy.Ignored,QSizePolicy.Expanding)
-        self.display_splitter.setMinimumHeight(max(710,350*len(self.cards)) if stacked and len(self.cards)>1 else 350 if stacked and self.cards else 0);self.display_splitter.setMaximumHeight(16777215)
+            card.setMinimumHeight(stacked_card_min if stacked else 0);card.setMaximumHeight(16777215);card.setSizePolicy(QSizePolicy.Expanding if stacked else QSizePolicy.Ignored,QSizePolicy.Expanding)
+        self.display_splitter.setMinimumHeight(stacked_card_min*len(self.cards) if stacked and self.cards else 0);self.display_splitter.setMaximumHeight(16777215)
         ordered=[self.card_by_id[device_id] for device_id in self.settings.display_order if device_id in self.card_by_id]
         ordered.extend(card for card in self.cards if card not in ordered)
         for index,card in enumerate(ordered):self.display_splitter.addWidget(card);self.display_splitter.setStretchFactor(index,1)
+        for index in range(1,self.display_splitter.count()):self.display_splitter.handle(index).setEnabled(False)
         if stacked and self.settings.splitter_sizes and len(self.settings.splitter_sizes)==len(self.cards):self.display_splitter.setSizes(self.settings.splitter_sizes)
         else:self.display_splitter.setSizes([1000]*len(self.cards))
         if not stacked:
@@ -2287,7 +2623,23 @@ class MainWindow(QMainWindow):
         if self.display_splitter.orientation()!=Qt.Horizontal or not self.cards:return
         available=max(1,self.display_splitter.width()-self.display_splitter.handleWidth()*(len(self.cards)-1))
         self.display_splitter.setSizes([max(1,available//len(self.cards))]*len(self.cards))
-        for card in self.cards:card._fit_side_by_side_preview()
+        self._fit_display_previews()
+
+    def _fit_display_previews(self):
+        if getattr(self,"_fitting_physical_previews",False):return
+        cards=tuple(card for card in self.cards if card.parentWidget() is self.display_splitter)
+        if not cards:return
+        self._fitting_physical_previews=True
+        try:
+            bounds=tuple(card._preview_available_extent() for card in cards)
+            # Ignore transient pre-layout extents while QSplitter reparents its
+            # children. Keeping the last valid geometry is preferable to
+            # committing a tiny rounded physical scale that can survive the
+            # transition and blank an otherwise valid preview.
+            if any(width<120 or height<40 for width,height in bounds):return
+            sizes=balanced_workspace_preview_sizes(tuple(card._physical_preview_spec() for card in cards),bounds)
+            for card,size in zip(cards,sizes):card._apply_physical_preview_size(size)
+        finally:self._fitting_physical_previews=False
 
 
 STYLE = """
@@ -2462,6 +2814,11 @@ QLabel#preview {
     border: none;
     border-radius: 8px;
     color: #7892a8;
+}
+QWidget#mediaEmptyPreview {
+    background: #05070b;
+    border: 2px solid #2c3543;
+    border-radius: 9px;
 }
 
 QFrame#previewFooter {
@@ -2968,16 +3325,29 @@ QListWidget#assetGrid::item:selected, QListWidget#themeGrid::item:selected, QLis
 QScrollArea#pageScroll { border: none; background: transparent; }
 """
 
+_CHECKBOX_STYLE="""
+QCheckBox { background: transparent; spacing: 7px; padding: 2px 0; border: none; }
+QCheckBox::indicator { width: 15px; height: 15px; border-radius: 3px; }
+QCheckBox::indicator:checked { image: url(__ONI_CHECKMARK_ASSET__); }
+QCheckBox::indicator:pressed { background-color: #352a8d; }
+QCheckBox::indicator:disabled { background-color: #171c33; border-color: #222844; }
+QCheckBox:disabled { color: #69728f; }
+"""
+
+def application_stylesheet():return (STYLE+_CHECKBOX_STYLE).replace("__ONI_CHECKMARK_ASSET__",bundled_path("assets/ui/checkmark.svg").as_posix())
+
 def main():
     log_path=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"OniThermalLcd"/"logs";configure_logging(log_path)
-    app=QApplication(sys.argv);app.setQuitOnLastWindowClosed(False);app.setStyleSheet(STYLE);app.setApplicationName("Oni Thermal LCD Control");app.setApplicationVersion("0.1.1");app.setOrganizationName("Oni Thermal LCD contributors");app.setWindowIcon(QIcon(str(bundled_path("assets/oni-thermal-lcd.ico"))))
+    app=QApplication(sys.argv);app.setQuitOnLastWindowClosed(False);initial=SettingsStore(Path(os.environ.get("LOCALAPPDATA",Path.home()))/"OniThermalLcd"/"settings.json").load();apply_interaction_effects(app,application_stylesheet(),initial.effects_enabled,initial.theme_name);app.setApplicationName("Oni Thermal LCD Control");app.setApplicationVersion(__version__);app.setOrganizationName("Oni Thermal LCD contributors");app.setWindowIcon(QIcon(str(bundled_path("assets/oni-thermal-lcd.ico"))))
     instance=SingleInstance(os.environ.get("ONI_LCD_INSTANCE_NAME","OniThermalLcdControl-v1"),parent=app)
     if not instance.acquire_or_notify():return 0
-    splash=OniSplash(bundled_path("assets/oni-thermal-lcd-icon.png"));splash.show();app.processEvents()
+    splash=OniSplash(bundled_path("assets/oni-thermal-lcd-icon.png"))
+    if initial.remember_window_position and len(initial.window_geometry)==4:splash.preferred_screen=app.screenAt(QRect(*initial.window_geometry).center())   # splash opens where the main window will (None: primary)
+    splash.show();app.processEvents()
     splash_capture=os.environ.get("ONI_LCD_SPLASH_SCREENSHOT")
     if splash_capture:
         splash_target=Path(splash_capture);splash_target.parent.mkdir(parents=True,exist_ok=True);splash.grab().save(str(splash_target),"PNG")
-    try:w=MainWindow()
+    try:w=MainWindow();w._sync_celestial_shell()
     except Exception:
         splash.close()
         import logging
@@ -2989,6 +3359,20 @@ def main():
     if "--start-minimized" not in sys.argv and "--start-to-tray" not in sys.argv:w._ensure_window_on_screen();w.show();w.raise_();w.activateWindow()
     splash.finish(w)
     instance.activationRequested.connect(w.restore_window);app.aboutToQuit.connect(w.shutdown)
+    from .telemetry import start_if_requested
+    w._telemetry=start_if_requested(w)   # opt-in only (ONI_LCD_TELEMETRY / --telemetry=): read-only LCD counters
+    from .paint_memory import install as _paint_memory
+    w._paint_memory=_paint_memory(w)   # minimized / tray: window-sized paint caches are released (rebuilt on next paint)
+    def ensure_startup_entry():
+        # "Start with Windows" is ONI's own setting; something outside ONI has been deleting its Run value. Put it back
+        # (same command ONI writes) and note it in the log, so Task Manager > Startup apps keeps showing ONI.
+        try:
+            if w.settings.start_with_windows and not w.startup.enabled():
+                w.startup.set_enabled(True,startup_command(start_minimized=w.settings.start_minimized,start_to_tray=w.settings.minimize_to_tray))
+                __import__("logging").getLogger(__name__).warning("Start-with-Windows entry was missing from HKCU Run (removed outside ONI); restored")
+        except OSError as exc:__import__("logging").getLogger(__name__).warning("Start-with-Windows entry check failed: %s",exc)
+    if sys.platform=="win32":
+        ensure_startup_entry();w._startup_guard=QTimer(w);w._startup_guard.setInterval(300000);w._startup_guard.timeout.connect(ensure_startup_entry);w._startup_guard.start()
     evidence_path=os.environ.get("ONI_LCD_GUI_SCREENSHOT")
     if evidence_path:
         def capture_evidence():
@@ -3015,6 +3399,19 @@ def main():
                     selected=editor.layout.elements[0];editor.scene.items_by_id[selected.id].setSelected(True);editor.select_element(selected.id)
                 card.context_tabs.setCurrentWidget(card.monitor_tab)
             surface=w;surface_kind=os.environ.get("ONI_LCD_GUI_SCREENSHOT_SURFACE","home")
+            if surface_kind=="studio":
+                # Evidence for the packaged build: ONI Studio with a media background under live sensor layers.
+                # Opens the editor only; nothing is applied to a display.
+                w.select_page(2,open_dialog=False);studio=w.sensor_theme_editor;w.sensor_theme_workspace.stack.setCurrentWidget(studio);studio.prompt_handler=lambda _action:"discard"
+                studio_media=os.environ.get("ONI_LCD_GUI_SCREENSHOT_STUDIO_MEDIA","")
+                if studio_media:studio.new_project_from_media(Path(studio_media),os.environ.get("ONI_LCD_GUI_SCREENSHOT_STUDIO_PRESET","0416:5408"))
+                studio.preview_mode.setCurrentText("Live Sensors");deadline=time.monotonic()+float(os.environ.get("ONI_LCD_GUI_SCREENSHOT_STUDIO_WAIT","5"))
+                while time.monotonic()<deadline:app.processEvents();time.sleep(.02)
+                studio.fit_canvas();app.processEvents();player=studio._media_player
+                evidence={"theme":studio.document.theme.name,"elements":len(studio.document.theme.elements),"background_media":studio.document.theme.background_media,
+                          "media_status":studio.media_status.text(),"player_frames":player.stats.frames if player else 0,"media_frames_drawn":studio.scene.media_frames_drawn,
+                          "live_values":len(studio.scene.values) if hasattr(studio.scene.values,"__len__") else 0}
+                Path(evidence_path).with_suffix(".json").write_text(json.dumps(evidence,indent=1),encoding="utf-8")
             if surface_kind=="gallery":surface=ThemeGalleryDialog(w.settings,w.store,w);surface.resize(1500,900);surface.show()
             elif surface_kind=="designer":
                 theme=os.environ.get("ONI_LCD_GUI_SCREENSHOT_THEME","Oni Crimson");layout=deepcopy(templates("0416:5408")[theme]);background=os.environ.get("ONI_LCD_GUI_SCREENSHOT_BACKGROUND","")
@@ -3049,7 +3446,9 @@ def main():
     if os.environ.get("ONI_LCD_GUI_SMOKE_TEST")=="1":
         hold_ms=max(750,int(os.environ.get("ONI_LCD_GUI_SMOKE_HOLD_MS","750")))
         QTimer.singleShot(hold_ms,w.exit_application)
-    return app.exec()
+    code=app.exec()
+    w._join_display_scans(3.0)   # after the event loop (shutdown itself never blocks): no SetupDi/COM scan may still run during interpreter exit
+    return code
 
 if __name__ == "__main__":
     sys.exit(main())

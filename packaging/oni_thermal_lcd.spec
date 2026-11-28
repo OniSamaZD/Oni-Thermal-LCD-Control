@@ -12,15 +12,19 @@ datas = [
     (str(ROOT / "assets" / "oni-thermal-lcd.ico"), "assets"),
     (str(ROOT / "assets" / "oni-thermal-lcd-icon.png"), "assets"),
     (str(ROOT / "assets" / "products"), "assets/products"),
+    (str(ROOT / "assets" / "sensor-themes"), "assets/sensor-themes"),
     (str(ROOT / "assets" / "ui"), "assets/ui"),
 ]
 
+# optional native sequential HID batch (2026-11-10): shipped when built (claude_setup/jobs/build_hidbatch.py), used
+# only with ONI_LCD_HID_NATIVE_BATCH=1; without it - or without the DLL - the Python per-report writer runs
+native_hid = ROOT / "src" / "thermalright_lcd" / "native" / "oni_hidbatch.dll"
 a = Analysis(
     [str(ROOT / "packaging" / "oni_gui_entry.py")],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=[(str(native_hid), "thermalright_lcd/native")] if native_hid.is_file() else [],
     datas=datas,
-    hiddenimports=["serial", "serial.win32", "Crypto.Cipher.DES"],
+    hiddenimports=["serial", "serial.win32", "Crypto.Cipher.DES", "thermalright_lcd.sensor_theme_migration"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

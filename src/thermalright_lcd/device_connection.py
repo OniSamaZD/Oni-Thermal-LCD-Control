@@ -105,13 +105,22 @@ class GeneratedFrameConnection:
             try:
                 self.open()
                 frame_started=time.perf_counter();total = 0;write_durations=[];self._trace("frame_write_begin",frame=self.frames+1,reports=len(frame.writes))
-                for payload in frame.writes:
+                if getattr(self.transport,"native_batch",False) and not capabilities(frame.vid_pid).frame_ack_required:
+                    # whole frame in one native call (sequential reports, GIL released for the frame): see native/
                     write_started=time.perf_counter()
-                    n = self.transport.write(self.identity.out_endpoint, payload, self.timeouts.transfer_ms)
+                    n = self.transport.write_many(self.identity.out_endpoint, frame.writes, self.timeouts.transfer_ms)
                     write_durations.append((time.perf_counter()-write_started)*1000)
-                    if n != len(payload):
+                    if n != sum(map(len, frame.writes)):
                         raise TransportError("short generated-frame write")
                     total += n
+                else:
+                    for payload in frame.writes:
+                        write_started=time.perf_counter()
+                        n = self.transport.write(self.identity.out_endpoint, payload, self.timeouts.transfer_ms)
+                        write_durations.append((time.perf_counter()-write_started)*1000)
+                        if n != len(payload):
+                            raise TransportError("short generated-frame write")
+                        total += n
                 if capabilities(frame.vid_pid).frame_ack_required:
                     expected = self.lifecycle["ack"]
                     ack_started=time.perf_counter()

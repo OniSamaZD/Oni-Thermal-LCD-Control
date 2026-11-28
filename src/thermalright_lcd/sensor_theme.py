@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, fields
 import json
 import math
@@ -15,6 +16,22 @@ from .sensors import SensorValue, resolve_semantic_sensor
 
 THEME_FORMAT = "oni-sensor-theme"
 SCHEMA_VERSION = 1
+ENGINE_VERSION = 3
+ENGINE_METADATA_KEY = "oni_engine"
+SUPPORTED_CAPABILITIES = frozenset({"basic-elements", "graphs", "images", "custom-fonts", "animations", "gradients", "groups", "media-background"})
+# Photo, GIF or video stored under media/ and played underneath the sensor layers (engine 3).
+MEDIA_BACKGROUND_SUFFIXES = {
+    ".png": "photo", ".jpg": "photo", ".jpeg": "photo", ".webp": "photo", ".bmp": "photo",
+    ".gif": "gif",
+    ".mp4": "video", ".m4v": "video", ".mov": "video", ".mkv": "video", ".webm": "video", ".avi": "video",
+}
+MEDIA_BACKGROUND_CAPABILITY = "media-background"
+MEDIA_BACKGROUND_ENGINE_VERSION = 3
+
+
+def media_background_kind(path: str | PurePosixPath) -> str:
+    """photo, gif or video for a supported media background file name; "" otherwise."""
+    return MEDIA_BACKGROUND_SUFFIXES.get(PurePosixPath(str(path)).suffix.casefold(), "")
 MAX_ELEMENTS = 512
 MAX_CANVAS_EDGE = 8192
 
@@ -37,6 +54,7 @@ _COMMON_ELEMENT_FIELDS = {
     "shadow", "shadow_color", "shadow_offset_x", "shadow_offset_y", "shadow_blur",
     "glow", "glow_color", "glow_strength",
     "animation", "animation_duration",
+    "group_id", "fill_gradient",
 }
 _TYPOGRAPHY_FIELDS = {
     "text", "font_family", "font_file", "font_size", "font_weight", "italic", "alignment",
@@ -76,10 +94,12 @@ def applicable_element_fields(element_type: str) -> frozenset[str]:
 # by sensors.manager. Direct canonical keys and qualified provider IDs also
 # resolve at runtime, so a theme never depends on a GUI widget instance.
 SUPPORTED_SENSOR_BINDINGS: dict[str, str] = {
+    "cpu.model": "cpu_model",
     "cpu.temperature": "cpu_temp",
     "cpu.usage": "cpu_usage",
     "cpu.clock": "cpu_clock",
     "cpu.package_power": "cpu_power",
+    "gpu.model": "gpu_model",
     "gpu.temperature": "gpu_temp",
     "gpu.hotspot": "gpu_hotspot",
     "gpu.usage": "gpu_usage",
@@ -91,6 +111,7 @@ SUPPORTED_SENSOR_BINDINGS: dict[str, str] = {
     "gpu.power": "gpu_power",
     "gpu.fan_speed": "fan_rpm",
     "memory.usage": "ram_usage",
+    "memory.total": "ram_total",
     "storage.temperature": "ssd_temp",
     "network.download": "network_download",
     "network.upload": "network_upload",
@@ -223,6 +244,8 @@ class ThemeElement:
     glow_strength: float = 6.0
     animation: str = "none"
     animation_duration: float = 0.5
+    group_id: str = ""
+    fill_gradient: list[str] = field(default_factory=list)
 
     sensor_binding: str = ""
     unit: str = ""
@@ -305,6 +328,11 @@ class ThemeElement:
             raise ThemeValidationError("invalid image_fit")
         if self.animation not in {"none", "smooth", "fade", "pulse"} or not 0.05 <= self.animation_duration <= 10:
             raise ThemeValidationError("invalid animation configuration")
+        if self.group_id and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", self.group_id):
+            raise ThemeValidationError("group_id must be a stable identifier")
+        if not isinstance(self.fill_gradient, list) or len(self.fill_gradient) not in {0, 2, 3, 4}:
+            raise ThemeValidationError("fill_gradient must be empty or contain 2-4 colors")
+        self.fill_gradient = [_color(value, "fill_gradient", allow_empty=False) for value in self.fill_gradient]
         for key in ("visible", "locked", "italic", "shadow", "glow", "fill", "smoothing", "automatic_scale"):
             if not isinstance(getattr(self, key), bool):
                 raise ThemeValidationError(f"{key} must be true or false")
@@ -358,6 +386,9 @@ class SensorTheme:
     background_fit: str = "cover"
     background_opacity: float = 1.0
     background_locked: bool = True
+    background_gradient: list[str] = field(default_factory=list)
+    background_media: str = ""
+    background_media_loop: bool = True
     schema_version: int = SCHEMA_VERSION
     format: str = THEME_FORMAT
     metadata: dict[str, object] = field(default_factory=dict)
@@ -385,10 +416,24 @@ class SensorTheme:
         if not 0 <= self.background_opacity <= 1:
             raise ThemeValidationError("background_opacity must be between 0 and 1")
         self.background_locked = bool(self.background_locked)
+        if not isinstance(self.background_gradient, list) or len(self.background_gradient) not in {0, 2, 3, 4}:
+            raise ThemeValidationError("background_gradient must be empty or contain 2-4 colors")
+        self.background_gradient = [_color(value, "background_gradient", allow_empty=False) for value in self.background_gradient]
+        self.background_media = _safe_member(str(self.background_media or ""), "media/")
+        if self.background_media and not media_background_kind(self.background_media):
+            raise ThemeValidationError("background_media must be a photo, GIF or video file")
+        self.background_media_loop = bool(self.background_media_loop)
         if not isinstance(self.description, str) or not isinstance(self.author, str):
             raise ThemeValidationError("theme description and author must be strings")
         if not isinstance(self.metadata, dict):
             raise ThemeValidationError("metadata must be an object")
+        engine=self.metadata.get(ENGINE_METADATA_KEY)
+        if engine is not None:
+            if not isinstance(engine, dict):raise ThemeValidationError("oni_engine metadata must be an object")
+            minimum=engine.get("minimum_version",1);capabilities=engine.get("capabilities",[])
+            if not isinstance(minimum,int) or minimum<1:raise ThemeValidationError("minimum engine version must be a positive integer")
+            if minimum>ENGINE_VERSION:raise ThemeValidationError("theme requires a newer Sensor Theme engine")
+            if not isinstance(capabilities,list) or not all(isinstance(item,str) and item in SUPPORTED_CAPABILITIES for item in capabilities):raise ThemeValidationError("theme contains unsupported engine capabilities")
         try:
             json.dumps(self.metadata, ensure_ascii=False)
         except (TypeError, ValueError, RecursionError) as exc:
@@ -401,9 +446,9 @@ class SensorTheme:
             "description": self.description, "author": self.author,
             "background_color": self.background_color, "background_asset": self.background_asset,
             "background_fit": self.background_fit, "background_opacity": self.background_opacity,
-            "background_locked": self.background_locked, "schema_version": self.schema_version,
+            "background_locked": self.background_locked, "background_gradient": deepcopy(self.background_gradient), "schema_version": self.schema_version,
             "format": self.format, "metadata": deepcopy(self.metadata),
-        }
+        } | ({"background_media": self.background_media, "background_media_loop": self.background_media_loop} if self.background_media else {})
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, object]) -> "SensorTheme":
@@ -462,11 +507,16 @@ def migrate_theme_dict(raw: Mapping[str, object]) -> dict[str, object]:
     return data
 
 
-def validate_theme(theme: SensorTheme, available_resources: Iterable[str] = ()) -> None:
-    """Validate references after structural dataclass validation."""
+def validate_theme(theme: SensorTheme, available_resources: Iterable[str] = (), *, require_media: bool = True) -> None:
+    """Validate references after structural dataclass validation.
+
+    require_media=False lets a theme whose media background was moved or deleted still load, so the
+    editor can report it and offer to relink it instead of hiding the whole theme."""
     available = set(available_resources)
     if theme.background_asset and theme.background_asset not in available:
         raise ThemeValidationError(f"referenced theme resource is missing: {theme.background_asset}")
+    if require_media and theme.background_media and theme.background_media not in available:
+        raise ThemeValidationError(f"referenced theme resource is missing: {theme.background_media}")
     for element in theme.elements:
         for resource in (element.asset, element.font_file):
             if resource and resource not in available:
@@ -485,21 +535,70 @@ class ResolvedSensor:
 class SensorBindingResolver:
     """Resolve stable logical keys through current read-only sensor values."""
 
+    def __init__(self, *, snapshot_cache_size: int = 4) -> None:
+        self.snapshot_cache_size = max(1, int(snapshot_cache_size))
+        self._snapshot_cache: OrderedDict[int, tuple[object, tuple[SensorValue, ...], dict[str, ResolvedSensor]]] = OrderedDict()
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    def resolve_many(
+        self, bindings: Iterable[str], values: Mapping[str, object] | Iterable[SensorValue],
+    ) -> dict[str, ResolvedSensor]:
+        requested = tuple(dict.fromkeys(binding for binding in bindings if binding))
+        if isinstance(values, Mapping):
+            return {binding: self.resolve(binding, values) for binding in requested}
+        cache_key = id(values)
+        entry = self._snapshot_cache.get(cache_key)
+        if entry is None or entry[0] is not values:
+            records = tuple(value for value in values if isinstance(value, SensorValue) and value.is_usable())
+            entry = (values, records, {})
+            self._snapshot_cache[cache_key] = entry
+            self._snapshot_cache.move_to_end(cache_key)
+            while len(self._snapshot_cache) > self.snapshot_cache_size:
+                self._snapshot_cache.popitem(last=False)
+        else:
+            records = entry[1]
+            self._snapshot_cache.move_to_end(cache_key)
+        resolved = entry[2]
+        for binding in requested:
+            if binding in resolved:
+                self.cache_hits += 1
+                continue
+            self.cache_misses += 1
+            resolved[binding] = self._resolve_records(binding, records)
+        return {binding: resolved[binding] for binding in requested}
+
     def resolve(self, binding: str, values: Mapping[str, object] | Iterable[SensorValue]) -> ResolvedSensor:
         if isinstance(values, Mapping):
             raw = values.get(binding)
+            if isinstance(raw, ResolvedSensor):
+                return raw
             if isinstance(raw, SensorValue):
                 return self._from_sensor(binding, raw)
             if binding in values:
                 return ResolvedSensor(binding, raw, available=raw is not None)
             return ResolvedSensor(binding, None)
-        records = tuple(value for value in values if isinstance(value, SensorValue))
+        return self.resolve_many((binding,), values)[binding]
+
+    def _resolve_records(self, binding: str, records: tuple[SensorValue, ...]) -> ResolvedSensor:
+        # An explicit provider identity is unambiguous. A canonical key is not:
+        # HWiNFO may publish the same GPU Temperature/Clock key for both iGPU
+        # and dGPU, and the first row must not silently win.
         direct = next((value for value in records if binding in {
-            value.definition.canonical_key, value.definition.qualified_id, value.id,
+            value.definition.qualified_id, value.id,
         }), None)
         if direct is not None:
             return self._from_sensor(binding, direct)
         alias = SUPPORTED_SENSOR_BINDINGS.get(binding)
+        canonical = tuple(value for value in records if value.definition.canonical_key == binding)
+        if len(canonical) == 1:
+            return self._from_sensor(binding, canonical[0])
+        if len(canonical) > 1 and alias:
+            match = resolve_semantic_sensor(alias, canonical)
+            if match is not None:
+                return self._from_sensor(binding, match)
+        if canonical:
+            return self._from_sensor(binding, canonical[0])
         match = resolve_semantic_sensor(alias, records) if alias else None
         return self._from_sensor(binding, match) if match else ResolvedSensor(binding, None)
 

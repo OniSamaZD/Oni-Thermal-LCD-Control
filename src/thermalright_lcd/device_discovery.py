@@ -16,6 +16,8 @@ class DiscoveredDisplay:
     device_id: str
     status: str = "connected"
     detail: str = ""
+    catalog_key: str = ""
+    activation_key: str = ""
 
     @property
     def definition(self):
@@ -26,12 +28,15 @@ class DiscoveredDisplay:
         return self.status == "connected" and self.device_id in DEVICES
 
 
-def discover_supported_displays(snapshot_factory=None) -> tuple[DiscoveredDisplay, ...]:
+def discover_supported_displays(snapshot_factory=None, activation_registry=None) -> tuple[DiscoveredDisplay, ...]:
     """Discover reviewed hardware read-only and fail closed on ambiguity."""
     if snapshot_factory is None:
         from .windows_metadata import collect_windows_metadata_snapshot
         snapshot_factory = collect_windows_metadata_snapshot
     snapshot = snapshot_factory()
+    if activation_registry is None:
+        from .community_activation import COMMUNITY_ACTIVATIONS
+        activation_registry=COMMUNITY_ACTIVATIONS
     results: list[DiscoveredDisplay] = []
     for device_id in tuple(DEVICES):
         if device_id.startswith(("thermalright-ref:","community-ref:")):continue
@@ -49,7 +54,7 @@ def discover_supported_displays(snapshot_factory=None) -> tuple[DiscoveredDispla
             if not stable_id:
                 raise SafetyError("reviewed device has no stable physical identity")
             runtime_probe_factory=(lambda target:reviewed_reference_hid_connection(target)) if definition.get("access_method")=="windows-hid" else (lambda target:reviewed_reference_winusb_connection(target))
-            results.append(resolve_shared_reviewed_target(device_id,target,probe_factory,runtime_probe_factory))
+            results.append(resolve_shared_reviewed_target(device_id,target,probe_factory,runtime_probe_factory,activation_registry))
         except DeviceDisconnected:
             continue
         except (OSError, RuntimeError, SafetyError, KeyError, ValueError, AttributeError) as exc:
@@ -60,21 +65,22 @@ def discover_supported_displays(snapshot_factory=None) -> tuple[DiscoveredDispla
         from .devices.thermalright_reference import enumerate_connected_candidates,ConnectedPanelCandidate
         from .windows_usb import reference_winusb_connection
         candidates=tuple(item for item in enumerate_connected_candidates(snapshot=snapshot) if item.vid_pid in {"87ad:70db","0416:5409","0416:5406"} and item.service.upper()=="WINUSB")
-        results.extend(resolve_reference_candidates(candidates,reference_winusb_connection))
+        results.extend(resolve_reference_candidates(candidates,reference_winusb_connection,activation_registry))
         from .windows_scsi import enumerate_scsi_candidates,ScsiPanelConnection
         scsi=tuple(ConnectedPanelCandidate(path,vid_pid,"SCSI","connected",path,"",path) for path,vid_pid in enumerate_scsi_candidates())
-        results.extend(resolve_reference_candidates(scsi,lambda item:ScsiPanelConnection(item.instance_id,item.vid_pid)))
+        results.extend(resolve_reference_candidates(scsi,lambda item:ScsiPanelConnection(item.instance_id,item.vid_pid),activation_registry))
     except (OSError,RuntimeError,SafetyError,ValueError):
         pass
     try:
         from .community_runtime import discover_community_displays
-        results.extend(discover_community_displays())
+        results.extend(discover_community_displays(activation_registry=activation_registry))
     except (OSError,RuntimeError,SafetyError,ValueError):
         pass
+    activation_registry.reconcile_present(item.stable_id for item in results if not item.stable_id.startswith("blocked:"))
     return tuple(results)
 
 
-def resolve_shared_reviewed_target(device_id: str, target: dict, probe_factory, runtime_probe_factory=None) -> DiscoveredDisplay:
+def resolve_shared_reviewed_target(device_id: str, target: dict, probe_factory, runtime_probe_factory=None, activation_registry=None) -> DiscoveredDisplay:
     """Resolve a shared PID once before either reviewed or variant binding wins."""
     expected={"0416:5408":"trofeo-vision-916","0416:5302":"trofeo-vision-686"}
     if device_id not in expected:raise SafetyError(f"no shared-PID resolver for {device_id}")
@@ -83,28 +89,50 @@ def resolve_shared_reviewed_target(device_id: str, target: dict, probe_factory, 
     connection=probe_factory(target)
     try:model=connection.open()
     finally:connection.close()
-    if model.key==expected[device_id]:return DiscoveredDisplay(stable_id,device_id,"connected",model.name)
+    if model.key==expected[device_id]:return DiscoveredDisplay(stable_id,device_id,"connected",model.name,model.key)
     if model.vid_pid!=device_id:raise SafetyError("resolved model VID/PID does not match the physical candidate")
+    if activation_registry is not None:
+        active=activation_registry.active(stable_id,model.key)
+        if active is not None:return active
+        if not activation_registry.begin(stable_id,model.key):
+            return DiscoveredDisplay(stable_id,f"experimental:{model.key}","confirmation-required",
+                "Experimental runtime is implemented, but output requires explicit confirmation before activation.",model.key,model.key)
     from .reference_runtime import install_reference_binding
     runtime_probe_factory=runtime_probe_factory or probe_factory
-    binding=install_reference_binding(stable_id,model,lambda t=target,f=runtime_probe_factory:f(t))
-    return DiscoveredDisplay(stable_id,binding.device_id,"connected",model.name)
+    try:
+        binding=install_reference_binding(stable_id,model,lambda t=target,f=runtime_probe_factory:f(t))
+        found=DiscoveredDisplay(stable_id,binding.device_id,"connected",model.name,model.key)
+        if activation_registry is not None:activation_registry.complete(stable_id,model.key,found)
+        return found
+    except Exception:
+        if activation_registry is not None:activation_registry.fail(stable_id)
+        raise
 
 
 def simulated_reviewed_displays(device_ids: Iterable[str] = ("0416:5408", "0416:5302")) -> tuple[DiscoveredDisplay, ...]:
     return tuple(DiscoveredDisplay(f"simulated:{device_id}", device_id) for device_id in device_ids)
 
 
-def resolve_reference_candidates(candidates, probe_factory) -> tuple[DiscoveredDisplay, ...]:
+def resolve_reference_candidates(candidates, probe_factory, activation_registry=None) -> tuple[DiscoveredDisplay, ...]:
     """Probe only enumerated physical candidates and install exact runtime bindings."""
     from .reference_runtime import install_reference_binding
     results=[]
     for candidate in candidates:
+        activation_key=f"thermalright:{candidate.vid_pid}:{candidate.service.casefold()}"
+        if activation_registry is not None:
+            active=activation_registry.active(candidate.instance_id,activation_key)
+            if active is not None:results.append(active);continue
+            if not activation_registry.begin(candidate.instance_id,activation_key):
+                results.append(DiscoveredDisplay(candidate.instance_id,f"experimental:{candidate.vid_pid}","confirmation-required",
+                    "Exact model identification and runtime activation require explicit confirmation.","",activation_key));continue
         try:
             connection=probe_factory(candidate);model=connection.open();connection.close()
             binding=install_reference_binding(candidate.instance_id,model,lambda c=candidate:probe_factory(c))
-            results.append(DiscoveredDisplay(candidate.instance_id,binding.device_id,"connected",model.name))
+            found=DiscoveredDisplay(candidate.instance_id,binding.device_id,"connected",model.name,model.key)
+            if activation_registry is not None:activation_registry.complete(candidate.instance_id,activation_key,found)
+            results.append(found)
         except Exception as exc:
+            if activation_registry is not None:activation_registry.fail(candidate.instance_id)
             # Unknown/ambiguous hardware is observable for diagnostics but can
             # never become a DisplaySession.
             results.append(DiscoveredDisplay(candidate.instance_id,f"unsupported:{candidate.vid_pid}","blocked",str(exc)))

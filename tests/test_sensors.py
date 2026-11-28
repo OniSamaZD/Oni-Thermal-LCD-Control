@@ -1,5 +1,6 @@
 import io
 import struct
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -7,13 +8,60 @@ from thermalright_lcd.sensors import (
     Aida64Provider, AfterburnerProvider, HwinfoProvider, NativeBasicProvider,
     ReadOnlyNamedMemoryReader, RtssProvider, SensorManager,
 )
-from thermalright_lcd.sensors.shared_memory import FixtureSnapshotReader
+from thermalright_lcd.sensors.shared_memory import FixtureSnapshotReader, _MEMORY_BASIC_INFORMATION
+from thermalright_lcd.sensors.providers import _append_hwinfo_vram_totals
 
 
 def reader(records): return FixtureSnapshotReader(records)
 
 
 class SensorProviderTests(unittest.TestCase):
+    def test_shared_memory_virtual_query_uses_one_stable_ctypes_pointer_type(self):
+        import ctypes
+        pointer_type = ctypes.POINTER(_MEMORY_BASIC_INFORMATION)
+        before = len(ctypes._pointer_type_cache)
+        self.assertTrue(all(ctypes.POINTER(_MEMORY_BASIC_INFORMATION) is pointer_type for _ in range(100)))
+        self.assertEqual(len(ctypes._pointer_type_cache), before)
+
+    def test_hwinfo_derives_vram_used_and_total_from_matching_pair(self):
+        records = [
+            {"name": "GPU Memory Available", "category": "GPU A", "unit": "MB", "value": 12288},
+            {"name": "GPU Memory Allocated", "category": "GPU A", "unit": "MB", "value": 4096},
+        ]
+        _append_hwinfo_vram_totals(records)
+        derived = {item.get("canonical_key"): item.get("value") for item in records}
+        self.assertEqual(derived["gpu.memory_used"], 4.0)
+        self.assertEqual(derived["gpu.memory_total"], 16.0)
+
+    def test_hwinfo_does_not_invent_vram_total_from_incomplete_pair(self):
+        records = [{"name": "GPU Memory Available", "category": "GPU A", "unit": "MB", "value": 12288}]
+        _append_hwinfo_vram_totals(records)
+        self.assertEqual(len(records), 1)
+
+    def test_native_provider_exposes_static_identity_and_total_memory(self):
+        psutil = type("P", (), {
+            "cpu_percent": staticmethod(lambda interval=None: 12),
+            "virtual_memory": staticmethod(lambda: type("M", (), {"percent": 40, "total": 32 * 1024 ** 3})()),
+        })
+        provider = NativeBasicProvider(psutil, identity_reader=lambda: (
+            "A Very Long Real CPU Model Name", "A Very Long Real GPU Model Name",
+        ))
+        values = {value.definition.canonical_key: value.value for value in provider.poll()}
+        self.assertEqual(values["cpu.model"], "A Very Long Real CPU Model Name")
+        self.assertEqual(values["gpu.model"], "A Very Long Real GPU Model Name")
+        self.assertEqual(values["memory.total"], 32.0)
+
+    def test_native_provider_omits_unavailable_identity_without_inventing_it(self):
+        psutil = type("P", (), {
+            "cpu_percent": staticmethod(lambda interval=None: 12),
+            "virtual_memory": staticmethod(lambda: type("M", (), {"percent": 40, "total": 0})()),
+        })
+        values = NativeBasicProvider(psutil, identity_reader=lambda: ("", "")).poll()
+        keys = {value.definition.canonical_key for value in values}
+        self.assertNotIn("cpu.model", keys)
+        self.assertNotIn("gpu.model", keys)
+        self.assertNotIn("memory.total", keys)
+
     def test_absent_provider_is_graceful(self):
         class Missing:
             def read(self): raise FileNotFoundError("not running")
@@ -72,6 +120,20 @@ class SensorProviderTests(unittest.TestCase):
         self.assertEqual(value.name, "GPU usage")
         self.assertEqual(value.value, 78.0)
 
+    def test_afterburner_real_max_path_layout(self):
+        # Afterburner itself writes the signature constant 'MAHM' little-endian (bytes "MHAM") and MAX_PATH strings.
+        header_size, entry_size = 40, 1324
+        data = bytearray(header_size + 2 * entry_size)
+        data[:4] = b"MHAM"
+        struct.pack_into("<IIII", data, 4, 0x20000, header_size, 2, entry_size)
+        for i, (name, unit, value) in enumerate((("GPU temperature", "\xb0C", 61.0), ("Core clock", "MHz", 3.4e38))):
+            base = header_size + i * entry_size
+            data[base:base + len(name)] = name.encode("ascii"); data[base + 260:base + 260 + len(unit)] = unit.encode("latin-1")
+            struct.pack_into("<f", data, base + 1300, value)
+        values = AfterburnerProvider(reader(bytes(data))).poll()
+        self.assertEqual([v.name for v in values], ["GPU temperature"])   # FLT_MAX = no data, skipped
+        self.assertEqual(values[0].value, 61.0); self.assertEqual(values[0].unit, "°C")
+
     def test_rtss_v2_application_fixture(self):
         header_size, entry_size = 32, 320
         data = bytearray(header_size + entry_size)
@@ -101,6 +163,26 @@ class SensorProviderTests(unittest.TestCase):
 
 
 class SensorManagerTests(unittest.TestCase):
+    def test_stale_values_are_removed_and_provider_health_is_explicit(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue
+        provider=Mock();provider.poll.return_value=(SensorValue(SensorDefinition("temp","Fixture","CPU Temp"),55,time.time()-30),)
+        from thermalright_lcd.sensors import ProviderStatus
+        provider.status=ProviderStatus("Fixture",True,values_read=1,health="available")
+        snapshot=SensorManager([provider],stale_after_seconds=2).poll()
+        self.assertEqual(snapshot.values,());self.assertEqual(snapshot.provider_status[0].health,"stale");self.assertFalse(snapshot.provider_status[0].available)
+
+    def test_provider_health_tracks_unavailable_reconnecting_and_recovery(self):
+        class Reader:
+            active=False
+            def read(self):
+                if not self.active:raise FileNotFoundError("offline")
+                return [{"id":"cpu","name":"CPU Usage","value":20}]
+        source=Reader();provider=HwinfoProvider(source)
+        provider.poll();self.assertEqual(provider.status.health,"unavailable")
+        source.active=True;provider.poll();self.assertEqual(provider.status.health,"available")
+        source.active=False;provider.poll();self.assertEqual(provider.status.health,"reconnecting")
+        source.active=True;provider.poll();self.assertEqual(provider.status.health,"available")
+
     def test_cached_service_reuses_provider_and_snapshot_inside_interval(self):
         from thermalright_lcd.sensors import CachedSensorService
         provider=Mock();provider.poll.return_value=[];provider.status=Mock()
@@ -124,6 +206,39 @@ class SensorManagerTests(unittest.TestCase):
         power=SensorValue.now(SensorDefinition("p","HWiNFO","CPU Package Power","CPU","W"),50)
         temp=SensorValue.now(SensorDefinition("t","HWiNFO","CPU (Tctl/Tdie)","CPU","°C"),65)
         self.assertIs(resolve_semantic_sensor("cpu_temp",[power,temp]),temp)
+    def test_gpu_bindings_prefer_discrete_adapter_over_igpu(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue,resolve_semantic_sensor
+        from thermalright_lcd.sensor_theme import SensorBindingResolver
+        integrated=SensorValue.now(SensorDefinition("i","HWiNFO","GPU Utilization","iGPU [#1]: Radeon","%"),0)
+        discrete=SensorValue.now(SensorDefinition("d","HWiNFO","GPU Core Load","dGPU [#0]: GeForce","%"),96)
+        self.assertIs(resolve_semantic_sensor("gpu_usage",[integrated,discrete]),discrete)
+        self.assertIs(resolve_semantic_sensor("gpu_usage",[integrated]),integrated)
+        igpu_temp=SensorValue.now(SensorDefinition("it","HWiNFO","GPU Temperature","iGPU [#1]: Radeon","°C"),42)
+        dgpu_temp=SensorValue.now(SensorDefinition("dt","HWiNFO","GPU Temperature","dGPU [#0]: GeForce","°C"),63)
+        self.assertIs(resolve_semantic_sensor("gpu_temp",[igpu_temp,dgpu_temp]),dgpu_temp)
+        duplicated=(
+            SensorValue.now(SensorDefinition("it","HWiNFO","GPU Temperature","iGPU [#1]: Radeon","°C","gpu.temperature"),42),
+            SensorValue.now(SensorDefinition("dt","HWiNFO","GPU Temperature","dGPU [#0]: GeForce","°C","gpu.temperature"),63),
+        )
+        resolver=SensorBindingResolver()
+        self.assertEqual(resolver.resolve("gpu.temperature",duplicated).value,63)
+        self.assertEqual(resolver.resolve("HWiNFO:it",duplicated).value,42)
+    def test_fps_and_frametime_prefer_average_over_percentile_rows(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue,resolve_semantic_sensor
+        values=(
+            SensorValue.now(SensorDefinition("low","HWiNFO","Framerate Displayed (0.1%)","Game","FPS"),30),
+            SensorValue.now(SensorDefinition("avg","HWiNFO","Framerate Presented (avg)","Game","FPS"),100),
+            SensorValue.now(SensorDefinition("high","HWiNFO","Frame Time Displayed (0.1% high)","Game","ms"),33),
+            SensorValue.now(SensorDefinition("ftavg","HWiNFO","Frame Time Presented (avg)","Game","ms"),10),
+        )
+        self.assertEqual(resolve_semantic_sensor("fps",values).value,100)
+        self.assertEqual(resolve_semantic_sensor("frametime",values).value,10)
+    def test_game_fps_never_falls_back_to_desktop_compositor(self):
+        from thermalright_lcd.sensors import SensorDefinition,SensorValue,resolve_semantic_sensor
+        desktop=SensorValue.now(SensorDefinition("dwm","HWiNFO","Framerate Displayed (avg)","PresentMon [dwm.exe]","FPS"),60)
+        game=SensorValue.now(SensorDefinition("game","HWiNFO","Framerate Displayed (avg)","PresentMon [game.exe]","FPS"),144)
+        self.assertIsNone(resolve_semantic_sensor("fps",[desktop]))
+        self.assertIs(resolve_semantic_sensor("fps",[desktop,game]),game)
     def test_provider_late_start_stop_and_reconnect_without_manager_restart(self):
         from thermalright_lcd.sensors import CachedSensorService,HwinfoProvider
         class Reader:
@@ -175,6 +290,14 @@ class SensorManagerTests(unittest.TestCase):
         first=SensorValue.now(definition,60);second=SensorValue.now(definition,61)
         self.assertEqual(cache.resolve(roles,[first])["cpu.temperature"].value,60);self.assertEqual(cache.resolve(roles,[second])["cpu.temperature"].value,61);self.assertEqual(cache.rebuilds,1)
         extra=SensorValue.now(SensorDefinition("fps","RTSS","Framerate","Game","FPS"),120);cache.resolve(roles,[second,extra]);self.assertEqual(cache.rebuilds,2)
+
+    def test_semantic_mapping_invalidates_when_role_configuration_changes(self):
+        from thermalright_lcd.sensors import SemanticResolverCache,SensorDefinition,SensorValue
+        values=(SensorValue.now(SensorDefinition("cpu","HWiNFO","CPU Usage","CPU","%"),25),SensorValue.now(SensorDefinition("gpu","HWiNFO","GPU Usage","GPU","%"),75))
+        cache=SemanticResolverCache()
+        self.assertEqual(cache.resolve({"load":"cpu_usage"},values)["load"].value,25)
+        self.assertEqual(cache.resolve({"load":"gpu_usage"},values)["load"].value,75)
+        self.assertEqual(cache.rebuilds,2)
 
 
 if __name__ == "__main__": unittest.main()

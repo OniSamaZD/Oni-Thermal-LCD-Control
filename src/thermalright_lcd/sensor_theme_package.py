@@ -13,17 +13,19 @@ import zipfile
 
 from PIL import Image
 
-from .sensor_theme import SensorTheme, ThemeValidationError, validate_theme
+from .sensor_theme import SensorTheme, ThemeValidationError, media_background_kind, validate_theme
 
 
-MAX_PACKAGE_BYTES = 32 * 1024 * 1024
-MAX_EXPANDED_BYTES = 64 * 1024 * 1024
+MAX_PACKAGE_BYTES = 96 * 1024 * 1024    # room for one media background (photo, GIF or video)
+MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 MAX_THEME_JSON_BYTES = 1024 * 1024
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 MAX_MEMBERS = 128
 MAX_IMAGE_PIXELS = 20_000_000
 ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 FONT_SUFFIXES = {".ttf", ".otf"}
+MAX_MEDIA_MEMBER_BYTES = 64 * 1024 * 1024
+MAX_MEDIA_MEMBERS = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,22 @@ def _validate_image(name: str, payload: bytes) -> None:
         raise ThemeValidationError(f"image asset has unreasonable dimensions: {name}")
 
 
+def _validate_media(name: str, payload: bytes) -> None:
+    """Data-only check for the single media background: images are decoded, videos must carry a known container signature."""
+    kind = media_background_kind(name)
+    if kind in {"photo", "gif"}:
+        _validate_image(name, payload); return
+    head = payload[:16]
+    suffix = PurePosixPath(name).suffix.casefold()
+    known = (
+        (suffix in {".mp4", ".m4v", ".mov"} and head[4:8] in {b"ftyp", b"moov", b"mdat", b"free", b"wide"})
+        or (suffix in {".mkv", ".webm"} and head[:4] == b"\x1aE\xdf\xa3")
+        or (suffix == ".avi" and head[:4] == b"RIFF" and head[8:12] == b"AVI ")
+    )
+    if kind != "video" or not known:
+        raise ThemeValidationError(f"invalid media background: {name}")
+
+
 def read_theme_package(path: Path) -> ThemePackage:
     path = Path(path)
     if not path.is_file() or not zipfile.is_zipfile(path):
@@ -76,7 +94,8 @@ def read_theme_package(path: Path) -> ThemePackage:
                     continue
                 if info.flag_bits & 0x1:
                     raise ThemeValidationError("encrypted theme members are not supported")
-                if info.file_size > MAX_MEMBER_BYTES:
+                is_media = member.parts[0] == "media" and len(member.parts) == 2 and bool(media_background_kind(member.name))
+                if info.file_size > (MAX_MEDIA_MEMBER_BYTES if is_media else MAX_MEMBER_BYTES):
                     raise ThemeValidationError(f"theme package member is too large: {info.filename}")
                 if info.file_size > 1024 * 1024 and info.file_size > max(1, info.compress_size) * 200:
                     raise ThemeValidationError("theme package has an unreasonable compression ratio")
@@ -96,6 +115,11 @@ def read_theme_package(path: Path) -> ThemePackage:
                     resources[info.filename] = payload
                 elif member.parts[0] == "fonts" and member.suffix.casefold() in FONT_SUFFIXES:
                     resources[info.filename] = payload
+                elif is_media:
+                    if sum(1 for name in resources if name.startswith("media/")) >= MAX_MEDIA_MEMBERS:
+                        raise ThemeValidationError("theme package contains more than one media background")
+                    _validate_media(info.filename, payload)
+                    resources[info.filename] = payload
                 else:
                     raise ThemeValidationError(f"unsupported theme package member: {info.filename}")
             if theme_payload is None:
@@ -106,6 +130,8 @@ def read_theme_package(path: Path) -> ThemePackage:
                 raise ThemeValidationError("theme.json is malformed") from exc
             theme = SensorTheme.from_dict(raw)
             validate_theme(theme, resources)
+            if any(name.startswith("media/") and name != theme.background_media for name in resources):
+                raise ThemeValidationError("theme package contains an unreferenced media file")
             return ThemePackage(theme, resources, preview)
     except zipfile.BadZipFile as exc:
         raise ThemeValidationError("theme package is corrupt") from exc
@@ -123,6 +149,10 @@ def export_theme_package(
         path = path.with_suffix(".oni-theme")
     asset_root = Path(asset_root) if asset_root is not None else None
     references = {resource for element in theme.elements for resource in (element.asset, element.font_file) if resource}
+    if theme.background_asset:
+        references.add(theme.background_asset)
+    if theme.background_media:
+        references.add(theme.background_media)
     validate_theme(theme, references)
     resources: dict[str, bytes] = {}
     for reference in sorted(references):
@@ -131,11 +161,14 @@ def export_theme_package(
         source = asset_root.joinpath(*reference.split("/"))
         if not source.is_file():
             raise ThemeValidationError(f"referenced theme resource is missing: {reference}")
-        if source.stat().st_size > MAX_MEMBER_BYTES:
+        media = PurePosixPath(reference).parts[0] == "media"
+        if source.stat().st_size > (MAX_MEDIA_MEMBER_BYTES if media else MAX_MEMBER_BYTES):
             raise ThemeValidationError(f"theme resource is too large: {reference}")
         payload = source.read_bytes()
         if PurePosixPath(reference).parts[0] == "assets":
             _validate_image(reference, payload)
+        elif media:
+            _validate_media(reference, payload)
         resources[reference] = payload
     preview_payload: bytes | None = None
     if isinstance(preview, Image.Image):
@@ -154,7 +187,8 @@ def export_theme_package(
         if preview_payload is not None:
             package.writestr("preview.png", preview_payload)
         for name, payload in resources.items():
-            package.writestr(name, payload)
+            # Media is already compressed; storing it avoids a slow, useless deflate pass.
+            package.writestr(name, payload, compress_type=zipfile.ZIP_STORED if name.startswith("media/") else zipfile.ZIP_DEFLATED)
     # Read the produced package through the same untrusted-input boundary.
     read_theme_package(path)
     return path

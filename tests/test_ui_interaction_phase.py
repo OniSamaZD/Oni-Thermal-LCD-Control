@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QBoxLayout
 
 from thermalright_lcd.device_connection import DisabledHardwareSender
-from thermalright_lcd.gui import DisplayCard, MainWindow
+from thermalright_lcd.gui import DisplayCard, MainWindow, SupportedDisplaysDialog
 from thermalright_lcd.hardware_monitor import MonitorElement, MonitorLayout, templates
 from thermalright_lcd.media_types import MediaKind, detect_media_kind, media_filter
 from thermalright_lcd.monitor_designer import HomeQuickEditor
@@ -108,7 +108,7 @@ class UiInteractionPhaseTests(unittest.TestCase):
             window.set_display_layout("side_by_side");self.assertEqual(window.display_splitter.minimumHeight(),0);self.assertEqual(window.left.minimumHeight(),0);window.shutdown()
 
     def test_home_uses_auto_fit_and_meaningful_video_rates_only(self):
-        card=self.card();self.assertTrue(card.preview_scale_slider.isHidden());self.assertTrue(card.auto_preview.isHidden());self.assertEqual([card.fps.itemText(i) for i in range(card.fps.count())],["Auto (Recommended)","10","15","20","24","25","30","40","50","60"]);card.shutdown()
+        card=self.card();self.assertTrue(card.preview_scale_slider.isHidden());self.assertTrue(card.auto_preview.isHidden());self.assertEqual([card.fps.itemText(i) for i in range(card.fps.count())],["Auto (Recommended)","1 FPS","2 FPS","10","15","20","24","30","40","50"]);card.shutdown()
 
     def test_initial_show_and_resize_autofit_both_native_aspect_ratios(self):
         for device,size,ratio in (("0416:5408",(1920,480),4.0),("0416:5302",(1280,480),1280/480)):
@@ -132,8 +132,9 @@ class UiInteractionPhaseTests(unittest.TestCase):
 
     def test_preview_sizes_do_not_change_content_zoom_or_control_widths(self):
         card=self.card();card.auto_preview.setChecked(False);zoom=card.zoom_box.value();button_width=card.play_button.width()
+        preview_size=card.preview.size()
         for scale in (100,125,150,175,200):
-            card.preview_scale_slider.setValue(scale);self.assertAlmostEqual(card.preview.width()/card.preview.height(),1280/480,delta=.03);self.assertEqual(card.zoom_box.value(),zoom);self.assertEqual(card.play_button.width(),button_width)
+            card.preview_scale_slider.setValue(scale);self.assertEqual(card.preview.size(),preview_size);self.assertAlmostEqual(card.preview.width()/card.preview.height(),1280/480,delta=.03);self.assertEqual(card.zoom_box.value(),zoom);self.assertEqual(card.play_button.width(),button_width)
         card.shutdown()
 
     def test_redesigned_context_tabs_and_responsive_reflow(self):
@@ -162,6 +163,28 @@ class UiInteractionPhaseTests(unittest.TestCase):
     def test_selected_user_layout_is_the_layout_opened_on_home(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d}),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
             window=MainWindow();card=window.left;layout=MonitorLayout("Desk Stats",card.device_id,*card.size_target,elements=[MonitorElement("static label",10,10,text="ONI")]);window.settings.monitor_layout_library.setdefault(card.device_id,{})[layout.name]=layout.to_dict();window._refresh_monitor_template_options(card);card.monitor_template.setCurrentText(layout.name);card.quick_edit.setChecked(True);self.app.processEvents();self.assertEqual(card.home_quick_editor.layout.name,"Desk Stats");window.shutdown()
+
+    def test_game_mode_never_enables_hardware_decode_without_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d},clear=False),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
+            window=MainWindow();window.settings.hardware_decode=False;os.environ.pop("ONI_LCD_HW_DECODE",None);window.apply_resource_mode("Game Mode")
+            self.assertNotIn("ONI_LCD_HW_DECODE",os.environ)
+            window.settings.hardware_decode=True;window.apply_resource_mode("Normal");self.assertEqual(os.environ.get("ONI_LCD_HW_DECODE"),"d3d11va")
+            window.shutdown();os.environ.pop("ONI_LCD_HW_DECODE",None)
+
+    def test_integrated_settings_save_applies_runtime_side_effects(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d},clear=False),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _:DisabledHardwareSender()):
+            window=MainWindow();page=window.settings_page;page.checks["start_with_windows"].setChecked(True);page.checks["start_minimized"].setChecked(True);page.checks["minimize_to_tray"].setChecked(True);page.checks["auto_reconnect"].setChecked(False);page.checks["hardware_decode"].setChecked(False)
+            os.environ["ONI_LCD_HW_DECODE"]="d3d11va"
+            with patch.object(window.startup,"set_enabled") as startup:page.save()
+            startup.assert_called_once();self.assertTrue(startup.call_args.args[0]);self.assertIn("--start-minimized",startup.call_args.args[1]);self.assertIn("--start-to-tray",startup.call_args.args[1])
+            self.assertFalse(window.reconnect_timer.isActive());self.assertNotIn("ONI_LCD_HW_DECODE",os.environ);self.assertTrue(window.store.load().start_with_windows);window.shutdown()
+
+    def test_supported_displays_close_stops_live_timer(self):
+        dialog=SupportedDisplaysDialog(live_state_provider=lambda:());self.assertTrue(dialog.live_timer.isActive());dialog.close();self.assertFalse(dialog.live_timer.isActive())
+
+    def test_diagnostics_has_explicit_no_device_empty_state(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"LOCALAPPDATA":d},clear=False):
+            window=MainWindow(discovery_provider=lambda:());window.diagnostics_page.refresh();self.assertIn("No active display sessions",window.diagnostics_page.summary.text());window.shutdown()
 
 
 if __name__=="__main__":unittest.main()

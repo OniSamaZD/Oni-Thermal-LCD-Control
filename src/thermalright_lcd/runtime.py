@@ -12,7 +12,7 @@ class SessionState(str,Enum):
 
 @dataclass
 class SessionMetrics:
-    sent:int=0;dropped:int=0;bytes:int=0;last_send_ms:float=0;last_error:str=""
+    sent:int=0;dropped:int=0;bytes:int=0;last_send_ms:float=0;last_error:str="";errors:int=0
     actual_fps:float=0;usb_bytes_per_second:float=0;ack_latency_ms:float=0
     scheduler_overruns:int=0;overrun_ms:float=0
     complete_interval_ms:float=0;scheduler_latency_ms:float=0;hidden_wait_ms:float=0
@@ -70,7 +70,7 @@ class DisplaySession:
         close=getattr(self.send,"close",None)
         if close:
             try:close()
-            except Exception as e:self.metrics.last_error=str(e);self.state=SessionState.ERROR
+            except Exception as e:self.metrics.last_error=str(e);self.metrics.errors+=1;self.state=SessionState.ERROR
     def set_refresh_interval(self,interval:float|None):
         if interval is not None and interval<=0:raise ValueError("refresh interval must be positive")
         self.refresh_interval=float(interval) if interval is not None else None;self._rate_generation+=1
@@ -91,7 +91,9 @@ class DisplaySession:
             # ordering sent every new frame immediately and also repeated the
             # last frame on the persistence deadline, producing extra USB work.
             queued=len(self.queue)>0
-            wait_deadlines=[x for x in (content_deadline if queued else None,keepalive_deadline if self._last is not None else None) if x is not None]
+            # A queued frame with no content deadline (first frame after a rate change) is due now. Waiting for the
+            # keepalive deadline instead froze the LCD for ~2 s after every FPS/quality change (physical 2026-11-07).
+            wait_deadlines=[x for x in (((content_deadline if content_deadline is not None else 0.0) if queued else None),keepalive_deadline if self._last is not None else None) if x is not None]
             deadline=min(wait_deadlines) if wait_deadlines else None
             if deadline is not None:
                 wait_started=time.perf_counter();remaining=deadline-wait_started
@@ -167,7 +169,7 @@ class DisplaySession:
                     if late>=.001:
                         self.metrics.scheduler_overruns+=1;self.metrics.overrun_ms+=late*1000
                 self.state=SessionState.DISPLAYING
-            except Exception as e:self.metrics.last_error=str(e);self.state=SessionState.ERROR;self._trace("transport_error",error=str(e),state=self.state.value);break
+            except Exception as e:self.metrics.last_error=str(e);self.metrics.errors+=1;self.state=SessionState.ERROR;self._trace("transport_error",error=str(e),state=self.state.value);break
         self.metrics.dropped=self.queue.dropped
         if self.state!=SessionState.ERROR:self.state=SessionState.STOPPED
         self._trace("worker_exited",state=self.state.value)
@@ -175,11 +177,11 @@ class DisplaySession:
         with self._lifecycle_lock:thread=self._thread;self._stop.set();self._paused.clear();self._wake.set();self._trace("stop_requested")
         if thread:thread.join(timeout)
         if thread and thread.is_alive():
-            self.metrics.last_error="display worker did not stop within timeout";self.state=SessionState.ERROR;return False
+            self.metrics.last_error="display worker did not stop within timeout";self.metrics.errors+=1;self.state=SessionState.ERROR;return False
         close=getattr(self.send,"close",None)
         if close:
             try:close()
-            except Exception as e:self.metrics.last_error=str(e);self.state=SessionState.ERROR
+            except Exception as e:self.metrics.last_error=str(e);self.metrics.errors+=1;self.state=SessionState.ERROR
         self.clear_media();self._sent_times.clear();self._wake.clear();self._immediate.clear()
         with self._lifecycle_lock:
             if self._thread is thread:self._thread=None

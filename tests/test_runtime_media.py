@@ -68,6 +68,12 @@ class RuntimeMediaTests(unittest.TestCase):
         sent=[];session=DisplaySession("change",lambda x:(sent.append(time.monotonic()) or len(x)),refresh_interval=10.0)
         session.set_media(b"x");session.play();time.sleep(.04);session.set_refresh_interval(None);session.set_media(b"y");time.sleep(.04);session.stop()
         self.assertEqual(len(sent),2);self.assertLess(sent[1]-sent[0],.08)
+    def test_rate_change_with_keepalive_policy_sends_the_queued_frame_immediately(self):
+        # Physical regression 2026-11-07: after set_refresh_interval() the next queued frame waited for the 2 s keepalive
+        # deadline, freezing both LCDs for ~2 s after every FPS or quality change during playback.
+        sent=[];session=DisplaySession("rate",lambda x:(sent.append((x,time.monotonic())) or len(x)),refresh_interval=10.0,policy=PersistencePolicy5408())
+        session.set_media(b"x");session.play();time.sleep(.05);changed=time.monotonic();session.set_media(b"y");session.set_refresh_interval(1/30);time.sleep(.3);session.stop()
+        self.assertIn(b"y",[x for x,_ in sent]);self.assertLess(next(t for x,t in sent if x==b"y")-changed,.15)
     def test_fractional_absolute_deadline_and_interruptible_long_wait(self):
         sent=[];session=DisplaySession("fractional",lambda x:(sent.append(time.monotonic()) or 1),refresh_interval=.1)
         session.set_media(b"x");session.play();time.sleep(.36);started=time.monotonic();session.stop();self.assertLess(time.monotonic()-started,.08)

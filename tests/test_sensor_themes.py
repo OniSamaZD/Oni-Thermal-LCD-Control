@@ -221,10 +221,11 @@ class SensorThemeRendererTests(unittest.TestCase):
         SensorThemeRenderer().render(theme([element()]), {"cpu.usage": 50})
         self.assertEqual(state, {"opens": 0, "resets": 0, "disconnects": 0})
 
-    def test_bundled_theme_library_is_empty_and_blank_theme_renders(self):
+    def test_bundled_theme_library_and_blank_theme_render(self):
         store = SensorThemeStore(builtin_directory=ROOT / "assets" / "sensor-themes", user_directory=self.root / "user")
         builtins = store.list_builtin()
-        self.assertEqual(builtins, [])
+        self.assertEqual(len(builtins), 20)
+        self.assertTrue(all(item.built_in and item.theme.id.startswith("oni-") for item in builtins))
         blank = store.create("Blank", preset="0416:5408"); self.assertEqual(blank.elements, [])
         self.assertEqual(SensorThemeRenderer().render(blank, {}).size, (1920, 462))
 
@@ -247,6 +248,13 @@ class SensorThemePackageTests(unittest.TestCase):
         imported, destination = import_theme_package(package_path, self.root / "user")
         self.assertEqual(imported.id, original.id)
         self.assertTrue((destination / "assets" / "sample.png").is_file())
+
+    def test_background_asset_is_included_in_package_roundtrip(self):
+        original=theme();original.background_asset="assets/sample.png"
+        package_path=export_theme_package(original,self.root/"background.oni-theme",asset_root=self.root)
+        package=read_theme_package(package_path)
+        self.assertEqual(package.theme.background_asset,"assets/sample.png")
+        self.assertIn("assets/sample.png",package.resources)
 
     def test_zip_slip_and_duplicate_member_are_rejected(self):
         path = self.root / "unsafe.oni-theme"
@@ -297,6 +305,20 @@ class SensorThemePackageTests(unittest.TestCase):
 
 
 class SensorThemeStoreTests(unittest.TestCase):
+    def test_corrupt_local_theme_is_isolated_from_healthy_library(self):
+        with tempfile.TemporaryDirectory() as folder:
+            user=Path(folder)/"user";store=SensorThemeStore(user,ROOT/"assets"/"sensor-themes")
+            healthy=store.create("Healthy");store.save(healthy)
+            corrupt=user/"broken";corrupt.mkdir();(corrupt/"theme.json").write_text("{",encoding="utf-8")
+            self.assertEqual([item.theme.id for item in store.list_user()],[healthy.id])
+            self.assertEqual(len(store.issues),1);self.assertEqual(store.issues[0].path,corrupt/"theme.json")
+
+    def test_new_engine_metadata_is_backward_compatible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=SensorThemeStore(Path(folder)/"user",ROOT/"assets"/"sensor-themes")
+            created=store.create("Capabilities")
+            self.assertEqual(created.metadata["oni_engine"]["minimum_version"],1)
+            legacy=theme();self.assertEqual(legacy.metadata,{})
     def test_user_storage_create_save_load_duplicate_rename_delete(self):
         with tempfile.TemporaryDirectory() as folder:
             user = Path(folder) / "user"
@@ -310,7 +332,8 @@ class SensorThemeStoreTests(unittest.TestCase):
             store.delete(duplicate.id)
             with self.assertRaises(KeyError):
                 store.get(duplicate.id)
-            self.assertEqual(store.list_builtin(), [])
+            self.assertEqual(len(store.list_builtin()), 20)
+            self.assertNotIn(created.id, {item.theme.id for item in store.list_builtin()})
 
     def test_default_user_storage_is_local_app_data(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"LOCALAPPDATA": folder}):

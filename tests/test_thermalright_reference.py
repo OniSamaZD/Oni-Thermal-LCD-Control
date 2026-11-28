@@ -19,8 +19,9 @@ class ThermalrightReferenceTests(unittest.TestCase):
         self.assertFalse(MODELS["lm24"].physically_verified)
 
     def test_trofeo_hid_detection_is_exact_and_fail_closed(self):
-        response=bytearray(37);response[:4]=b"\xda\xdb\xdc\xdd";response[5]=0x80;response[4]=0
+        response=bytearray(37);response[:4]=b"\xda\xdb\xdc\xdd";response[5]=0x80;response[4]=0;response[12]=1
         self.assertEqual(detect_model("0416:5302","hid",bytes(response)).key,"trofeo-vision-686")
+        rejected=bytearray(response);rejected[12]=0;self.assertIsNone(detect_model("0416:5302","hid",bytes(rejected)))
         response[5]=0x3A;self.assertEqual(detect_model("0416:5302","hid",bytes(response)).key,"frozen-warframe-se")
         response[4]=9;self.assertEqual(detect_model("0416:5302","hid",bytes(response)).key,"lm26")
         response[5]=0xFF;self.assertIsNone(detect_model("0416:5302","hid",bytes(response)))
@@ -32,7 +33,7 @@ class ThermalrightReferenceTests(unittest.TestCase):
             def open(self,_):pass
             def write(self,_endpoint,data,_timeout):return len(data)
             def read(self,_endpoint,length,_timeout):
-                self.read_length=length;response=bytearray(length);response[:4]=b"\xda\xdb\xdc\xdd";response[5]=0x80;return bytes(response)
+                self.read_length=length;response=bytearray(length);response[:4]=b"\xda\xdb\xdc\xdd";response[5]=0x80;response[12]=1;return bytes(response)
             def close(self,_):pass
         transport=Transport();connection=ReferencePanelConnection("0416:5302","hid",transport,"0x02","0x83")
         self.assertEqual(connection.open().key,"trofeo-vision-686");self.assertEqual(transport.read_length,36);connection.close()
@@ -50,9 +51,10 @@ class ThermalrightReferenceTests(unittest.TestCase):
         self.assertEqual(detect_model("0416:5408","winusb",bytes(bulk)).key,"trofeo-vision-916")
 
     def test_chizhu_pm_sub_identifier_and_booting(self):
-        response=bytearray(1024);response[4:12]=b"SSCRM-V3";response[24]=4;response[28]=2
+        # SUB is reply[36] (vendor USBLCDNEW; confirmed by the hstones Ultra capture and trvision).
+        response=bytearray(1024);response[4:12]=b"SSCRM-V3";response[24]=64;response[36]=2
         self.assertEqual(detect_model("87ad:70db","winusb",bytes(response)).key,"rainbow-vision-360")
-        response[4:12]=b"UNKNOWN\0";response[24]=65;response[28]=4
+        response[4:12]=b"UNKNOWN\0";response[24]=65;response[36]=4
         self.assertEqual(detect_model("87ad:70db","winusb",bytes(response)).key,"ld10")
         response[4:8]=b"\xa1\xa2\xa3\xa4";self.assertIsNone(detect_model("87ad:70db","winusb",bytes(response)))
 
@@ -75,15 +77,16 @@ class ThermalrightReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):frame_packets(model,payload[:-1])
 
     def test_chizhu_and_scsi_frame_construction(self):
-        packets=frame_packets(MODELS["core-vision"],b"jpeg");self.assertEqual(packets[0][:4],b"\x12\x34\x56\x78");self.assertEqual(packets[0][64:],b"jpeg");self.assertEqual(struct.unpack_from("<I",packets[0],60)[0],4)
+        jpeg=b"\xff\xd8jpeg";packets=frame_packets(MODELS["core-vision"],jpeg);self.assertEqual(packets[0][:4],b"\x12\x34\x56\x78");self.assertEqual(packets[0][64:],jpeg);self.assertEqual(struct.unpack_from("<I",packets[0],60)[0],len(jpeg))
         model=MODELS["elite-vision-scsi"];payload=bytes(model.render_size[0]*model.render_size[1]*2);packets=frame_packets(model,payload)
-        self.assertGreater(len(packets),1);self.assertEqual(packets[0][:20],build_scsi_cdb(0x101F5,0x10000))
-        cdb=build_scsi_cdb(0xF5,0xE100);self.assertEqual(len(cdb),20);self.assertEqual(struct.unpack_from("<I",cdb)[0],0xF5)
+        self.assertGreater(len(packets),1);self.assertEqual(packets[0][:16],build_scsi_cdb(0x101F5,0x10000))
+        cdb=build_scsi_cdb(0xF5,0xE100);self.assertEqual(len(cdb),16);self.assertEqual(struct.unpack_from("<I",cdb)[0],0xF5)
 
     def test_ly1_and_ali_detection_and_frames(self):
-        response=bytearray(511);response[:2]=b"\x03\xff";response[8]=1
+        response=bytearray(511);response[:2]=b"\x03\xff";response[8]=1;response[20]=16   # LY1 PM = 49 + reply[20]
         model=detect_model("0416:5409","winusb",bytes(response));self.assertEqual(model.key,"trofeo-vision-916-ly1")
-        jpeg=b"x"*700;packets=frame_packets(model,jpeg);self.assertEqual(len(packets),2);self.assertEqual(packets[0][8],2)
+        response[20]=0;self.assertIsNone(detect_model("0416:5409","winusb",bytes(response)))
+        jpeg=b"\xff\xd8"+b"x"*698;packets=frame_packets(model,jpeg);self.assertEqual(len(packets),2);self.assertEqual(packets[0][8],2)
         ali=bytearray(1024);ali[0]=54;model=detect_model("0416:5406","winusb",bytes(ali));self.assertEqual(model.key,"ali-vision-320x240")
         pixels=bytes(320*240*2);packet=frame_packets(model,pixels)[0];self.assertEqual(packet[:8],bytes.fromhex("f5010100bcffb6c8"));self.assertEqual(struct.unpack_from("<I",packet,12)[0],len(pixels))
 
@@ -111,10 +114,10 @@ class ThermalrightReferenceTests(unittest.TestCase):
         from thermalright_lcd.reference_runtime import install_reference_binding,remove_reference_binding
         from thermalright_lcd.media import MediaPipeline
         a=install_reference_binding("mock-core",MODELS["core-vision"],lambda:None);b=install_reference_binding("mock-ali",MODELS["ali-vision-320x240"],lambda:None)
-        pipeline=MediaPipeline();pipeline.register_target(a.device_id,(480,480));pipeline.register_target(b.device_id,(320,240))
+        pipeline=MediaPipeline();pipeline.register_target(a.device_id,(480,480));pipeline.register_target(b.device_id,MODELS["ali-vision-320x240"].render_size)
         image=Image.new("RGB",(32,32),(255,0,0))
         prepared,jpeg_frame=pipeline.prepare_image(image,a.device_id);self.assertEqual(jpeg_frame.dimensions,(480,480));self.assertTrue(jpeg_frame.writes[0].startswith(b"\x12\x34\x56\x78"));prepared.canvas.close()
-        prepared,rgb_frame=pipeline.prepare_image(image,b.device_id);self.assertEqual(rgb_frame.dimensions,(320,240));self.assertEqual(len(rgb_frame.writes[0]),16+320*240*2);prepared.canvas.close();image.close();remove_reference_binding(a.device_id);remove_reference_binding(b.device_id)
+        prepared,rgb_frame=pipeline.prepare_image(image,b.device_id);self.assertEqual(rgb_frame.dimensions,MODELS["ali-vision-320x240"].render_size);self.assertEqual(len(rgb_frame.writes[0]),16+320*240*2);prepared.canvas.close();image.close();remove_reference_binding(a.device_id);remove_reference_binding(b.device_id)
 
     def test_physical_candidate_creates_dynamic_definition_session_sender(self):
         from thermalright_lcd.device_discovery import resolve_reference_candidates

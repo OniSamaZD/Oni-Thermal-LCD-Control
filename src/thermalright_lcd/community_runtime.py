@@ -149,12 +149,26 @@ def enumerate_community_winusb_candidates(path_enumerator=None):
         if len(hid)==1 and len(matching)==1:result.append((path.lower(),vid_pid,path,hid[0]))
     return tuple(result)
 
-def discover_community_displays(*, serial_candidates=None, hid_paths=None, hid_inspector=None, hid_api=None, winusb_candidates=None, winusb_api=None, serial_factory=None):
+def _activation_gate(registry,stable_id,activation_key,detail,catalog_key=""):
+    active=registry.active(stable_id,activation_key)
+    if active is not None:return active
+    if registry.begin(stable_id,activation_key):return None
+    return DiscoveredDisplay(stable_id,f"experimental:{activation_key}","confirmation-required",detail,catalog_key,activation_key)
+
+
+def discover_community_displays(*, serial_candidates=None, hid_paths=None, hid_inspector=None, hid_api=None, winusb_candidates=None, winusb_api=None, serial_factory=None, activation_registry=None):
+    if activation_registry is None:
+        from .community_activation import COMMUNITY_ACTIVATIONS
+        activation_registry=COMMUNITY_ACTIVATIONS
     results=[]
     serial_candidates=enumerate_serial_candidates() if serial_candidates is None else tuple(serial_candidates)
     for candidate in serial_candidates:
-        try:model,factory=_probe_serial(candidate,serial_factory);binding=install_reference_binding(candidate.instance_id,model,factory,namespace="community-ref");results.append(DiscoveredDisplay(candidate.instance_id,binding.device_id,"connected",model.name))
-        except Exception as exc:results.append(DiscoveredDisplay(candidate.instance_id,f"unsupported:{candidate.vid_pid}","blocked",str(exc)))
+        activation_key=f"community:{candidate.vid_pid}:serial";known={"33c3:f101":"jonsbo-ds916"}.get(candidate.vid_pid,"")
+        gated=_activation_gate(activation_registry,candidate.instance_id,activation_key,"Experimental serial display detected. Identification writes and output require confirmation.",known)
+        if gated is not None:results.append(gated);continue
+        try:
+            model,factory=_probe_serial(candidate,serial_factory);binding=install_reference_binding(candidate.instance_id,model,factory,namespace="community-ref");found=DiscoveredDisplay(candidate.instance_id,binding.device_id,"connected",model.name,model.key);activation_registry.complete(candidate.instance_id,activation_key,found);results.append(found)
+        except Exception as exc:activation_registry.fail(candidate.instance_id);results.append(DiscoveredDisplay(candidate.instance_id,f"unsupported:{candidate.vid_pid}","blocked",str(exc)))
     from .windows_hid import CtypesWindowsHidApi,enumerate_paths,inspect_path
     paths=enumerate_paths() if hid_paths is None else tuple(hid_paths);inspector=hid_inspector or inspect_path;api=hid_api or CtypesWindowsHidApi()
     for path in paths:
@@ -163,18 +177,27 @@ def discover_community_displays(*, serial_candidates=None, hid_paths=None, hid_i
         key={"264a:2347":"thermaltake-6","26ce:0a10":"asrock-pg360"}.get(vid_pid)
         if not key:continue
         stable=path.lower();model=MODELS[key]
+        activation_key=f"community:{vid_pid}:hid";gated=_activation_gate(activation_registry,stable,activation_key,"Experimental HID display detected. Handshake and output require confirmation.",key)
+        if gated is not None:results.append(gated);continue
         try:
             if info.output_report_bytes < 1025 or info.input_report_bytes < 1025:raise SafetyError("HID report geometry is incompatible with the panel protocol")
             probe=_HidIo(path,api,_thermaltake_init);probe.open();probe.close()
             factory=lambda p=path,m=model:CommunityConnection(m,_HidIo(p,api,_thermaltake_init),close_command=thermaltake_command("POST realtimeDisplay 1",999,body='{"enable":false}',content_type="json",timestamp_ms=0))
-            binding=install_reference_binding(stable,model,factory,namespace="community-ref");results.append(DiscoveredDisplay(stable,binding.device_id,"connected",model.name))
-        except Exception as exc:results.append(DiscoveredDisplay(stable,f"unsupported:{vid_pid}","blocked",str(exc)))
+            binding=install_reference_binding(stable,model,factory,namespace="community-ref");found=DiscoveredDisplay(stable,binding.device_id,"connected",model.name,model.key);activation_registry.complete(stable,activation_key,found);results.append(found)
+        except Exception as exc:activation_registry.fail(stable);results.append(DiscoveredDisplay(stable,f"unsupported:{vid_pid}","blocked",str(exc)))
     candidates=enumerate_community_winusb_candidates() if winusb_candidates is None else tuple(winusb_candidates)
     if candidates:
         from .windows_usb import CtypesWinUsbApi
         api_factory=(lambda:winusb_api) if winusb_api is not None else CtypesWinUsbApi
         for candidate in candidates:
             stable,vid_pid,path=candidate[:3]
+            if vid_pid=="345f:9132" and len(candidate)!=4:
+                results.append(DiscoveredDisplay(stable,f"unsupported:{vid_pid}","identity-ambiguous","MS9132 requires an unambiguous HID/bulk interface pair."));continue
+            known={"1cbe:a088":"lianli-88","1cbe:a092":"lianli-92","1cbe:a068":"lianli-oled","1cbe:a034":"lianli-lcd",
+                   "1cbe:0088":"turzx-88","1cbe:0080":"turzx-8","1cbe:0092":"turzx-92","1cbe:0046":"turzx-46",
+                   "1cbe:0050":"turzx-5","1cbe:0016":"turzx-16","1cbe:0021":"turzx-21"}.get(vid_pid,"")
+            activation_key=f"community:{vid_pid}:winusb";gated=_activation_gate(activation_registry,stable,activation_key,"Experimental WinUSB display detected. Exact identification and output require confirmation.",known)
+            if gated is not None:results.append(gated);continue
             try:
                 probe_api=api_factory()
                 if vid_pid.startswith("4e58:"):
@@ -202,6 +225,6 @@ def discover_community_displays(*, serial_candidates=None, hid_paths=None, hid_i
                         if usb:probe_api.free(usb)
                         probe_api.close_handle(handle)
                     factory=lambda p=path,h=hid_path,m=model:Ms9132Connection(m,h,p,api,api_factory())
-                binding=install_reference_binding(stable,model,factory,namespace="community-ref");results.append(DiscoveredDisplay(stable,binding.device_id,"connected",model.name))
-            except Exception as exc:results.append(DiscoveredDisplay(stable,f"unsupported:{vid_pid}","blocked",str(exc)))
+                binding=install_reference_binding(stable,model,factory,namespace="community-ref");found=DiscoveredDisplay(stable,binding.device_id,"connected",model.name,model.key);activation_registry.complete(stable,activation_key,found);results.append(found)
+            except Exception as exc:activation_registry.fail(stable);results.append(DiscoveredDisplay(stable,f"unsupported:{vid_pid}","blocked",str(exc)))
     return tuple(results)

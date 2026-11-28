@@ -6,7 +6,7 @@ from uuid import uuid4
 from PySide6.QtCore import Qt, QRectF, Signal, QTimer, QSize
 from PySide6.QtGui import QColor, QBrush, QPen, QPainter, QFont, QImage, QPixmap, QIcon
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QFrame, QGraphicsItem, QGraphicsRectItem,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox, QFileDialog, QInputDialog,
@@ -15,8 +15,14 @@ from PySide6.QtWidgets import (
 )
 
 from .hardware_monitor import MonitorElement, MonitorLayout, MonitorRenderer, WIDGET_KINDS, templates
+from .dialog_paths import safe_dialog_directory
 from .sensors import resolve_semantic_sensor
 from .layout_editing import LayoutEditController
+from .themes import theme_tokens
+
+
+def _active_theme_tokens():
+    app=QApplication.instance();return theme_tokens(app.property("oniThemeName") if app is not None else "ONI Blue")
 
 
 class ElementItem(QGraphicsRectItem):
@@ -43,12 +49,12 @@ class ElementItem(QGraphicsRectItem):
         # The complete dashboard is painted once by DesignerScene using the
         # production MonitorRenderer. Items are transparent hit targets so the
         # editor cannot replace gauges/graphs/bars with placeholder boxes.
-        painter.setRenderHint(QPainter.Antialiasing);painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor("#7183ff" if self.isSelected() else "#40506a"),2 if self.isSelected() else 1,Qt.DashLine if not self.isSelected() else Qt.SolidLine));painter.drawRoundedRect(self.rect(),8,8)
+        painter.setRenderHint(QPainter.Antialiasing);painter.setBrush(Qt.NoBrush);tokens=_active_theme_tokens()
+        painter.setPen(QPen(QColor(tokens.focus if self.isSelected() else tokens.border),2 if self.isSelected() else 1,Qt.DashLine if not self.isSelected() else Qt.SolidLine));painter.drawRoundedRect(self.rect(),8,8)
         if self.element.locked:
-            painter.setPen(QColor("#f2f6ff"));painter.drawText(self.rect().adjusted(4,4,-4,-4),Qt.AlignRight|Qt.AlignTop,"LOCK")
+            painter.setPen(QColor(tokens.text_primary));painter.drawText(self.rect().adjusted(4,4,-4,-4),Qt.AlignRight|Qt.AlignTop,"LOCK")
         if self.isSelected() and not self.element.locked:
-            painter.setBrush(QColor("#f2f6ff"));painter.setPen(QPen(QColor("#7183ff"),1));painter.drawRect(self.rect().right()-9,self.rect().bottom()-9,9,9)
+            painter.setBrush(QColor(tokens.text_primary));painter.setPen(QPen(QColor(tokens.focus),1));painter.drawRect(self.rect().right()-9,self.rect().bottom()-9,9,9)
     def mousePressEvent(self,event):
         self.designer_scene.controller.begin_external()
         corner=self.rect().adjusted(self.rect().width()-16,self.rect().height()-16,0,0)
@@ -89,7 +95,7 @@ class DesignerScene(QGraphicsScene):
         if not self.layout.alignment_guides:return
         selected=[x for x in self.selectedItems() if isinstance(x,ElementItem)]
         if not selected:return
-        item=selected[0];painter.setPen(QPen(QColor("#ff4fc8"),1,Qt.DashLine))
+        item=selected[0];painter.setPen(QPen(QColor(_active_theme_tokens().focus),1,Qt.DashLine))
         cx=item.sceneBoundingRect().center().x();cy=item.sceneBoundingRect().center().y()
         if abs(cx-self.layout.width/2)<6:painter.drawLine(self.layout.width/2,0,self.layout.width/2,self.layout.height)
         if abs(cy-self.layout.height/2)<6:painter.drawLine(0,self.layout.height/2,self.layout.width,self.layout.height/2)
@@ -309,7 +315,7 @@ class BackgroundSettingsDialog(QDialog):
         for label,widget in (("X",self.x),("Y",self.y),("Zoom",self.zoom),("Rotation",self.rotation),("Opacity",self.opacity),("Background brightness",self.brightness),("Dim overlay",self.dim)):form.addRow(label,widget)
         actions=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel|QDialogButtonBox.Reset);form.addRow(actions);choose.clicked.connect(self.choose);actions.accepted.connect(self.accept);actions.rejected.connect(self.reject);actions.button(QDialogButtonBox.Reset).clicked.connect(self.reset)
     def choose(self):
-        path,_=QFileDialog.getOpenFileName(self,"Choose theme background","","Images (*.png *.jpg *.jpeg *.webp)")
+        path,_=QFileDialog.getOpenFileName(self,"Choose theme background",safe_dialog_directory(self.source.text()),"Images (*.png *.jpg *.jpeg *.webp)")
         if path:self.source.setText(path)
     def reset(self):self.source.clear();self.fit.setCurrentText("Fill");self.x.setValue(0);self.y.setValue(0);self.zoom.setValue(1);self.rotation.setValue(0);self.opacity.setValue(100);self.brightness.setValue(100);self.dim.setValue(0)
     def apply(self):
@@ -423,7 +429,7 @@ class HardwareMonitorDesigner(QDialog):
     def add_text(self):
         z=max((x.z_index for x in self.layout.elements),default=0)+1;e=MonitorElement("static label",40,40,360,80,text="Custom text",font_size=36,z_index=z);self.layout.elements.append(e);self.scene.reload();self.scene.items_by_id[e.id].setSelected(True);self.refresh_layers()
     def add_image(self):
-        path,_=QFileDialog.getOpenFileName(self,"Add image layer","","Images (*.png *.jpg *.jpeg *.webp)")
+        path,_=QFileDialog.getOpenFileName(self,"Add image layer",safe_dialog_directory(),"Images (*.png *.jpg *.jpeg *.webp)")
         if not path:return
         z=max((x.z_index for x in self.layout.elements),default=0)+1;e=MonitorElement("image",self.layout.width//2-120,self.layout.height//2-80,240,160,image=path,z_index=z,preserve_aspect=True);self.layout.elements.append(e);self.scene.reload();self.scene.items_by_id[e.id].setSelected(True);self.refresh_layers()
     def choose_background(self):

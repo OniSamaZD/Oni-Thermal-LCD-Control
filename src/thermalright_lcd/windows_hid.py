@@ -9,7 +9,11 @@ from .live_state import (DeviceDisconnected, DeviceIdentity, DeviceReenumerated,
                          SafetyError, TransportError, TransportTimeout, UsbTransport,
                          expected_identity, validate_identity)
 
+from time import perf_counter as _perf
+
 HID_GUID="{4d1e55b2-f16f-11cf-88cb-001111000030}"
+# WriteFile call duration (entry -> return, NOT the wait for the device): cheap aggregate counters, read by diagnostics
+WRITE_STATS={"calls":0,"sync_completions":0,"over_2ms":0,"max_ms":0.0}
 INVALID_HANDLE_VALUE=c.c_void_p(-1).value
 FILE_FLAG_OVERLAPPED=0x40000000
 ERROR_IO_PENDING=997
@@ -19,6 +23,7 @@ ERROR_DEVICE_NOT_CONNECTED=1167
 @dataclass(frozen=True)
 class HidInterface:
     path:str; vid:int; pid:int; version:int; input_report_bytes:int; output_report_bytes:int; feature_report_bytes:int=0
+    usage_page:int|None=None;usage:int|None=None
 
 class _GUID(c.Structure):
     _fields_=[("Data1",w.DWORD),("Data2",w.WORD),("Data3",w.WORD),("Data4",c.c_ubyte*8)]
@@ -54,7 +59,7 @@ def inspect_path(path:str, api=None)->HidInterface:
         if not h.HidD_GetAttributes(handle,c.byref(attr)): raise OSError(c.get_last_error(),"HidD_GetAttributes")
         if not h.HidD_GetPreparsedData(handle,c.byref(prep)): raise OSError(c.get_last_error(),"HidD_GetPreparsedData")
         if h.HidP_GetCaps(prep,c.byref(caps))<0: raise OSError("HidP_GetCaps")
-        return HidInterface(path,attr.VendorID,attr.ProductID,attr.VersionNumber,caps.InputReportByteLength,caps.OutputReportByteLength,caps.FeatureReportByteLength)
+        return HidInterface(path,attr.VendorID,attr.ProductID,attr.VersionNumber,caps.InputReportByteLength,caps.OutputReportByteLength,caps.FeatureReportByteLength,caps.UsagePage,caps.Usage)
     finally:
         if prep:h.HidD_FreePreparsedData(prep)
         k.CloseHandle(handle)
@@ -79,6 +84,27 @@ class WindowsHidApi(Protocol):
     def close(self,handle)->None: ...
 
 
+NATIVE_UNRECOVERABLE_LIMIT=3
+NATIVE_STATE={"loaded":False,"disabled":False,"unrecoverable_cancellations":0,"error":""}
+
+
+def _native_dll_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parent/"native"/"oni_hidbatch.dll"   # frozen build: _internal/thermalright_lcd/native
+
+
+def native_batch_status()->dict:
+    """For Diagnostics: is the optional native HID batch requested, present, loaded, and which exact DLL is it."""
+    import hashlib,os
+    path=_native_dll_path();digest=NATIVE_STATE.get("sha256")
+    if digest is None and path.is_file():
+        try:digest=NATIVE_STATE["sha256"]=hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:digest=""
+    return {"requested":os.environ.get("ONI_LCD_HID_NATIVE_BATCH","0")=="1","dll_present":path.is_file(),"path":str(path),"sha256":digest or "",
+            "loaded":NATIVE_STATE["loaded"],"disabled_after_unrecoverable_timeouts":NATIVE_STATE["disabled"],
+            "unrecoverable_cancellations":NATIVE_STATE["unrecoverable_cancellations"],"error":NATIVE_STATE["error"]}
+
+
 class CtypesWindowsHidApi:
     """Overlapped HID boundary. Construction and discovery never open for output."""
     def __init__(self):
@@ -94,6 +120,27 @@ class CtypesWindowsHidApi:
         self.k.GetOverlappedResult.argtypes=[w.HANDLE,c.POINTER(_OVERLAPPED),c.POINTER(w.DWORD),w.BOOL];self.k.GetOverlappedResult.restype=w.BOOL
         self.k.CancelIoEx.argtypes=[w.HANDLE,c.POINTER(_OVERLAPPED)];self.k.CancelIoEx.restype=w.BOOL
         self.k.CloseHandle.argtypes=[w.HANDLE];self.k.CloseHandle.restype=w.BOOL
+        # GIL fast path: ctypes releases and re-acquires the GIL around EVERY WinDLL call. A frame for the 6.86" is
+        # ~100 sequential 512-byte reports and each report made five such calls; whenever the GUI thread was running
+        # Python (scrolling, painting) every re-acquire could wait up to the 5 ms switch interval, which stretched the
+        # frame write from ~28 to ~46 ms. The calls that never block (ResetEvent, an OVERLAPPED WriteFile/ReadFile that
+        # only queues the request, a non-waiting GetOverlappedResult) are bound through PyDLL, which keeps the GIL;
+        # only WaitForSingleObject - the one call that actually waits for the device - still releases it. The report
+        # sequence, sizes, timeouts and error handling are unchanged: one report in flight at a time, in order.
+        # Opt-in (ONI_LCD_HID_GIL_FASTPATH=1|2) until measured on the real panel.
+        # Levels (staged as the ChatGPT review asked): 0 = previous binding; 1 = ResetEvent + non-waiting
+        # GetOverlappedResult through PyDLL and a plain buffer copy; 2 = also the OVERLAPPED WriteFile/ReadFile.
+        import os
+        try:self.gil_fastpath=max(0,min(2,int(os.environ.get("ONI_LCD_HID_GIL_FASTPATH","0"))))
+        except ValueError:self.gil_fastpath=0
+        self.kq=self.k;self.kio=self.k
+        if self.gil_fastpath:
+            self.kq=c.PyDLL("kernel32",use_last_error=True)
+            self.kq.ResetEvent.argtypes=[w.HANDLE];self.kq.ResetEvent.restype=w.BOOL
+            self.kq.WriteFile.argtypes=[w.HANDLE,c.c_void_p,w.DWORD,c.POINTER(w.DWORD),c.POINTER(_OVERLAPPED)];self.kq.WriteFile.restype=w.BOOL
+            self.kq.ReadFile.argtypes=[w.HANDLE,c.c_void_p,w.DWORD,c.POINTER(w.DWORD),c.POINTER(_OVERLAPPED)];self.kq.ReadFile.restype=w.BOOL
+            self.kq.GetOverlappedResult.argtypes=[w.HANDLE,c.POINTER(_OVERLAPPED),c.POINTER(w.DWORD),w.BOOL];self.kq.GetOverlappedResult.restype=w.BOOL
+            if self.gil_fastpath>=2:self.kio=self.kq
         self.h=c.WinDLL("hid",use_last_error=True)
         self.h.HidD_SetFeature.argtypes=[w.HANDLE,c.c_void_p,w.ULONG];self.h.HidD_SetFeature.restype=w.BOOL
         self.h.HidD_GetFeature.argtypes=[w.HANDLE,c.c_void_p,w.ULONG];self.h.HidD_GetFeature.restype=w.BOOL
@@ -108,16 +155,22 @@ class CtypesWindowsHidApi:
             event=self.k.CreateEventW(None,True,False,None)
             if not event:raise TransportError(f"CreateEvent failed: {c.get_last_error()}")
             self._events[handle]=event
-        elif not self.k.ResetEvent(event):raise TransportError(f"ResetEvent failed: {c.get_last_error()}")
+        elif not self.kq.ResetEvent(event):raise TransportError(f"ResetEvent failed: {c.get_last_error()}")
         ov=_OVERLAPPED();ov.hEvent=event;n=w.DWORD()
         if write:
             size=len(data_or_length);buf=self._write_buffers.get(size)
             if buf is None:buf=c.create_string_buffer(size);self._write_buffers[size]=buf
-            c.memmove(buf,data_or_length,size);ok=self.k.WriteFile(handle,buf,size,c.byref(n),c.byref(ov))
+            if self.gil_fastpath:buf[:size]=data_or_length   # plain copy, no GIL release (c.memmove is a foreign call)
+            else:c.memmove(buf,data_or_length,size)
+            started=_perf()
+            ok=self.kio.WriteFile(handle,buf,size,c.byref(n),c.byref(ov))
+            spent=_perf()-started;stats=WRITE_STATS;stats["calls"]+=1;stats["sync_completions"]+=bool(ok)
+            if spent>stats["max_ms"]/1000:stats["max_ms"]=spent*1000
+            if spent>.002:stats["over_2ms"]+=1
         else:
             buf=self._read_buffers.get(data_or_length)
             if buf is None:buf=c.create_string_buffer(data_or_length);self._read_buffers[data_or_length]=buf
-            ok=self.k.ReadFile(handle,buf,data_or_length,c.byref(n),c.byref(ov))
+            ok=self.kio.ReadFile(handle,buf,data_or_length,c.byref(n),c.byref(ov))
         try:
             if not ok and c.get_last_error()!=ERROR_IO_PENDING:self._raise_io("WriteFile" if write else "ReadFile")
             wait=self.k.WaitForSingleObject(event,timeout_ms)
@@ -125,7 +178,7 @@ class CtypesWindowsHidApi:
                 self.k.CancelIoEx(handle,c.byref(ov));self.k.WaitForSingleObject(event,1000)
                 raise TransportTimeout("HID transfer timeout")
             if wait!=0:raise TransportError(f"HID wait failed: {wait}")
-            if not self.k.GetOverlappedResult(handle,c.byref(ov),c.byref(n),False):self._raise_io("GetOverlappedResult")
+            if not self.kq.GetOverlappedResult(handle,c.byref(ov),c.byref(n),False):self._raise_io("GetOverlappedResult")
             return n.value if write else buf.raw[:n.value]
         finally:pass
     def _raise_io(self,operation):
@@ -133,6 +186,44 @@ class CtypesWindowsHidApi:
         if code==ERROR_OPERATION_ABORTED:raise TransportTimeout(f"{operation} cancelled")
         if code==ERROR_DEVICE_NOT_CONNECTED:raise DeviceDisconnected(f"{operation}: device disconnected")
         raise TransportError(f"{operation} failed: {code}")
+    def native_batch(self):
+        """The optional C batch writer (native/oni_hidbatch.dll), or None. ONI_LCD_HID_NATIVE_BATCH=1 enables it."""
+        if NATIVE_STATE["disabled"]:return None
+        if getattr(self,"_native",False) is not False:return self._native
+        self._native=None
+        import os
+        if os.environ.get("ONI_LCD_HID_NATIVE_BATCH","0")!="1":return None   # opt-in until measured on the panel
+        path=_native_dll_path()
+        if not path.is_file():NATIVE_STATE["error"]="DLL not found";return None
+        try:
+            lib=c.CDLL(str(path),use_last_error=True);fn=lib.oni_hid_write_reports   # CDLL: the GIL is released for the whole call
+            fn.argtypes=[w.HANDLE,w.HANDLE,c.c_char_p,w.DWORD,w.DWORD,w.DWORD,c.POINTER(w.DWORD)];fn.restype=c.c_int
+            self._native=(lib,fn);NATIVE_STATE["loaded"]=True
+        except (OSError,AttributeError) as exc:self._native=None;NATIVE_STATE["error"]=f"{type(exc).__name__}: {exc}"
+        return self._native
+    def write_reports(self,handle,data:bytes,report_len:int,count:int,timeout_ms:int)->int:
+        """Write `count` reports of `report_len` bytes from `data`, sequentially, in one native call."""
+        native=self.native_batch()
+        if native is None:raise TransportError("native HID batch unavailable")
+        event=self._events.get(handle)
+        if not event:
+            event=self.k.CreateEventW(None,True,False,None)
+            if not event:raise TransportError(f"CreateEvent failed: {c.get_last_error()}")
+            self._events[handle]=event
+        if len(data)!=report_len*count:raise SafetyError("HID batch size mismatch")
+        error=w.DWORD(0);result=native[1](handle,event,data,report_len,count,timeout_ms,c.byref(error))
+        if result==count:return report_len*count
+        code=error.value
+        if result==-6:
+            # the DLL kept (leaked) that transfer's ~0.5 KB block on purpose; bound it: after a few such events this
+            # process goes back to the Python per-report writer for good
+            NATIVE_STATE["unrecoverable_cancellations"]+=1
+            if NATIVE_STATE["unrecoverable_cancellations"]>=NATIVE_UNRECOVERABLE_LIMIT:NATIVE_STATE["disabled"]=True;self._native=None
+            raise DeviceDisconnected("HID batch: cancelled transfer did not finish; reopening the device")
+        if result==-2 or code==ERROR_OPERATION_ABORTED:raise TransportTimeout("HID transfer timeout")
+        if code==ERROR_DEVICE_NOT_CONNECTED:raise DeviceDisconnected("HID batch: device disconnected")
+        if result==-5:raise TransportError("short HID write")
+        raise TransportError(f"HID batch failed ({result}): {code}")
     def write_report(self,handle,data,timeout_ms):return self._io(handle,data,timeout_ms,True)
     def read_report(self,handle,length,timeout_ms):return self._io(handle,length,timeout_ms,False)
     def set_feature(self,handle,data):
@@ -173,6 +264,20 @@ class RealHidTransport(UsbTransport):
         self.hardware_write_calls+=1;n=self.api.write_report(self.handle,b"\x00"+payload,timeout_ms)
         if n!=513:raise TransportError("short HID write")
         self.write_count+=1;self.write_bytes+=len(payload);return len(payload)
+    @property
+    def native_batch(self)->bool:
+        return callable(getattr(self.api,"native_batch",None)) and self.api.native_batch() is not None
+    def write_many(self,endpoint,payloads,timeout_ms):
+        """All reports of one frame in one native call: the same per-report checks as write(), done up front."""
+        if self.handle is None:raise DeviceDisconnected("HID handle is not open")
+        if endpoint.lower()!=self.target["endpoint"].lower():raise SafetyError("wrong HID logical OUT endpoint")
+        if any(len(payload)!=512 for payload in payloads):raise SafetyError("PID 5302 requires exact 512-byte reports")
+        count=len(payloads)
+        if self.write_count+count>self.write_budget_count or self.write_bytes+512*count>self.write_budget_bytes:raise SafetyError("physical session write budget exceeded")
+        data=b"".join(b"\x00"+payload for payload in payloads)   # report ID 0 + 512 payload bytes, exactly as write()
+        self.hardware_write_calls+=count;n=self.api.write_reports(self.handle,data,513,count,timeout_ms)
+        if n!=513*count:raise TransportError("short HID write")
+        self.write_count+=count;self.write_bytes+=512*count;return 512*count
     def read(self,endpoint,length,timeout_ms):
         if self.handle is None:raise DeviceDisconnected("HID handle is not open")
         if endpoint.lower()!=self.target["response_endpoint"].lower():raise SafetyError("wrong HID logical IN endpoint")

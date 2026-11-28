@@ -31,6 +31,15 @@ class RecorderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             r,p=self.make(d);cmd=r.start("USBPcap3",Path(d)/"x.pcap",startup_wait=0);r.run_for(0);r.stop()
             self.assertIn(r"\\.\USBPcap3",cmd);self.assertTrue(p.signals);self.assertEqual(p.returncode,0)
+    def test_target_specific_address_filter_does_not_capture_all(self):
+        with tempfile.TemporaryDirectory() as d:
+            r,_=self.make(d);cmd=r.start("USBPcap3",Path(d)/"x.pcap",startup_wait=0,device_addresses=(7,),capture_all=False);r.stop()
+            self.assertIn("--devices",cmd);self.assertIn("7",cmd);self.assertNotIn("-A",cmd)
+    def test_empty_or_conflicting_scope_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            r,_=self.make(d)
+            with self.assertRaises(RecorderStartupError):r.start("USBPcap3",Path(d)/"x.pcap",startup_wait=0,capture_all=False)
+            with self.assertRaises(RecorderStartupError):r.start("USBPcap3",Path(d)/"y.pcap",startup_wait=0,device_addresses=(7,),capture_all=True)
     def test_startup_failure(self):
         with tempfile.TemporaryDirectory() as d:
             r,_=self.make(d,popen_error=OSError("no"))

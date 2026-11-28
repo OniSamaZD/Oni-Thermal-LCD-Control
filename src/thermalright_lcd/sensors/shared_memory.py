@@ -8,6 +8,26 @@ import os
 from typing import Any, Callable, Protocol
 
 
+class _MEMORY_BASIC_INFORMATION(ctypes.Structure):
+    """Stable VirtualQuery ABI type.
+
+    ctypes caches pointer types by their concrete pointee class.  Defining this
+    structure inside every shared-memory read created one permanently cached
+    class (and eight CField descriptors) per sensor poll.
+    """
+
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", wintypes.DWORD),
+        ("PartitionId", wintypes.WORD),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", wintypes.DWORD),
+        ("Protect", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+    ]
+
+
 class SnapshotReader(Protocol):
     """A snapshot may be raw bytes, XML text, or decoded fixture records."""
     def read(self) -> bytes | str | dict[str, Any] | list[dict[str, Any]]: ...
@@ -43,9 +63,7 @@ class ReadOnlyNamedMemoryReader:
                                            wintypes.DWORD, ctypes.c_size_t)
         kernel32.MapViewOfFile.restype = ctypes.c_void_p
         kernel32.UnmapViewOfFile.argtypes = (ctypes.c_void_p,)
-        class MEMORY_BASIC_INFORMATION(ctypes.Structure):
-            _fields_=[("BaseAddress",ctypes.c_void_p),("AllocationBase",ctypes.c_void_p),("AllocationProtect",wintypes.DWORD),("PartitionId",wintypes.WORD),("RegionSize",ctypes.c_size_t),("State",wintypes.DWORD),("Protect",wintypes.DWORD),("Type",wintypes.DWORD)]
-        kernel32.VirtualQuery.argtypes=(ctypes.c_void_p,ctypes.POINTER(MEMORY_BASIC_INFORMATION),ctypes.c_size_t);kernel32.VirtualQuery.restype=ctypes.c_size_t
+        kernel32.VirtualQuery.argtypes=(ctypes.c_void_p,ctypes.POINTER(_MEMORY_BASIC_INFORMATION),ctypes.c_size_t);kernel32.VirtualQuery.restype=ctypes.c_size_t
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         file_map_read = 0x0004
         handle = kernel32.OpenFileMappingW(file_map_read, False, name)
@@ -59,7 +77,7 @@ class ReadOnlyNamedMemoryReader:
             view = kernel32.MapViewOfFile(handle, file_map_read, 0, 0, 0)
             if not view:
                 raise ctypes.WinError(ctypes.get_last_error())
-            info=MEMORY_BASIC_INFORMATION()
+            info=_MEMORY_BASIC_INFORMATION()
             if not kernel32.VirtualQuery(view,ctypes.byref(info),ctypes.sizeof(info)):
                 raise ctypes.WinError(ctypes.get_last_error())
             return io.BytesIO(ctypes.string_at(view,min(size,int(info.RegionSize))))

@@ -34,9 +34,14 @@ class ActiveSensorTheme:
     asset_root: Path | None
     fps: int
     persisted_theme_id: str
+    output_mode: str = "hardware_monitor"
+    overlay_opacity: float = 1.0
     renderer: SensorThemeRenderer = field(default_factory=SensorThemeRenderer)
     history: dict[str, deque[tuple[float, float]]] = field(default_factory=dict)
     history_durations: dict[str, float] = field(default_factory=dict)
+    bindings: tuple[str, ...] = ()
+    has_time: bool = False
+    has_animation: bool = False
     next_frame_at: float = 0.0
     last_signature: tuple[object, ...] | None = None
     rendered_once: bool = False
@@ -72,6 +77,8 @@ class SensorThemeOutputRuntime:
             return False
         if not state.rendered_once:
             return True
+        if getattr(state.theme, "engine", "") == "studio2":
+            return state.theme.needs_live_updates()
         return any(
             element.visible and (bool(element.sensor_binding) or element.type in {"clock", "date", "line_graph", "area_graph"} or element.animation != "none")
             for element in state.theme.elements
@@ -80,12 +87,15 @@ class SensorThemeOutputRuntime:
     def apply(
         self, device_id: str, theme: SensorTheme, *, asset_root: Path | None = None,
         fps: int = 2, persisted_theme_id: str | None = None,
+        output_mode: str = "hardware_monitor", overlay_opacity: float = 1.0,
     ) -> ActiveSensorTheme:
         if device_id not in DISPLAY_PRESETS:
             raise ValueError(f"unsupported display: {device_id}")
         fps = int(fps)
         if fps not in SENSOR_THEME_FPS:
             raise ValueError(f"unsupported sensor theme FPS: {fps}")
+        if getattr(theme, "engine", "") == "studio2":
+            return self._apply_studio2(device_id, theme, asset_root, fps, persisted_theme_id, output_mode, overlay_opacity)
         # Runtime state is detached from the editor so unsaved edits can keep
         # rendering safely while the user continues editing the document.
         runtime_theme = SensorTheme.from_dict(deepcopy(theme.to_dict()))
@@ -105,8 +115,30 @@ class SensorThemeOutputRuntime:
             asset_root=Path(asset_root) if asset_root is not None else None,
             fps=fps,
             persisted_theme_id=persisted_theme_id or runtime_theme.id,
+            output_mode=str(output_mode), overlay_opacity=max(0.0,min(1.0,float(overlay_opacity))),
             history=history,
             history_durations=durations,
+            bindings=tuple(sorted({element.sensor_binding for element in runtime_theme.elements if element.visible and element.sensor_binding})),
+            has_time=any(element.visible and element.type in {"clock", "date"} for element in runtime_theme.elements),
+            has_animation=any(element.visible and element.animation != "none" for element in runtime_theme.elements),
+        )
+        self._states[device_id] = state
+        return state
+
+    def _apply_studio2(self, device_id, theme, asset_root, fps, persisted_theme_id, output_mode, overlay_opacity) -> ActiveSensorTheme:
+        """Studio 2 documents (second engine) bring their own renderer; scheduling, history and output are shared."""
+        runtime_theme = theme.clone()
+        durations = runtime_theme.history_durations()
+        history = {
+            binding: deque(maxlen=min(MAX_HISTORY_SAMPLES, max(2, math.ceil(duration * fps) + 2)))
+            for binding, duration in durations.items()
+        }
+        state = ActiveSensorTheme(
+            device_id=device_id, theme=runtime_theme, asset_root=Path(asset_root) if asset_root is not None else None, fps=fps,
+            persisted_theme_id=persisted_theme_id or runtime_theme.id, output_mode=str(output_mode),
+            overlay_opacity=max(0.0, min(1.0, float(overlay_opacity))), renderer=runtime_theme.create_renderer(),
+            history=history, history_durations=durations, bindings=runtime_theme.bindings(),
+            has_time=runtime_theme.has_time(), has_animation=runtime_theme.has_animation(),
         )
         self._states[device_id] = state
         return state
@@ -125,29 +157,33 @@ class SensorThemeOutputRuntime:
         if state is None:
             return None
         now = self.clock() if monotonic_now is None else float(monotonic_now)
-        if now + 1e-9 < state.next_frame_at:
+        interval = 1.0 / state.fps
+        # The Qt timer that drives this fires a few ms early or late; a frame that is due within 15 % of an interval is
+        # rendered now instead of waiting one more tick (that wait made 10 FPS themes deliver ~9.1 FPS).
+        if now + 1e-9 < state.next_frame_at - interval * 0.15:
             state.skipped_count += 1
             return None
-        interval = 1.0 / state.fps
         if state.next_frame_at <= 0:
             state.next_frame_at = now + interval
         else:
             missed = max(0, math.floor((now - state.next_frame_at) / interval))
             state.next_frame_at += (missed + 1) * interval
 
-        self._sample_history(state, values, now)
-        signature = self._signature(state, values, wall_time or datetime.now())
+        resolved = self.resolver.resolve_many(state.bindings, values)
+        self._sample_history(state, resolved, now)
+        signature = self._signature(state, resolved, wall_time or datetime.now())
         has_graph = bool(state.history)
-        has_time = any(element.visible and element.type in {"clock", "date"} for element in state.theme.elements)
-        has_animation = any(element.visible and element.animation != "none" for element in state.theme.elements)
-        if state.rendered_once and not has_graph and not has_time and not has_animation and signature == state.last_signature:
+        if state.rendered_once and not has_graph and not state.has_time and not state.has_animation and signature == state.last_signature:
             state.skipped_count += 1
             return None
         try:
             image = state.renderer.render(
-                state.theme, values, history=state.history, asset_root=state.asset_root,
+                state.theme, resolved, history=state.history, asset_root=state.asset_root,
                 output_size=DISPLAY_PRESETS[device_id], now=wall_time,
+                transparent_background=state.output_mode == "media_with_sensor_overlay",
             )
+            if state.output_mode == "media_with_sensor_overlay" and state.overlay_opacity < 1:
+                image.putalpha(image.getchannel("A").point(lambda value:round(value*state.overlay_opacity)))
         except Exception as exc:
             state.error_count += 1; state.last_error = str(exc)
             return None
@@ -158,7 +194,7 @@ class SensorThemeOutputRuntime:
         return image
 
     def _sample_history(
-        self, state: ActiveSensorTheme, values: Mapping[str, object] | Iterable[SensorValue], now: float,
+        self, state: ActiveSensorTheme, values: Mapping[str, object], now: float,
     ) -> None:
         for binding, samples in state.history.items():
             resolved = self.resolver.resolve(binding, values)
@@ -174,26 +210,34 @@ class SensorThemeOutputRuntime:
     def _signature(
         self, state: ActiveSensorTheme, values: Mapping[str, object] | Iterable[SensorValue], wall_time: datetime,
     ) -> tuple[object, ...]:
-        bindings = sorted({element.sensor_binding for element in state.theme.elements if element.visible and element.sensor_binding})
         resolved = []
-        for binding in bindings:
+        for binding in state.bindings:
             value = self.resolver.resolve(binding, values)
             resolved.append((binding, value.available, value.value, value.unit, value.label))
-        time_key = wall_time.replace(microsecond=0) if any(
-            element.visible and element.type in {"clock", "date"} for element in state.theme.elements
-        ) else None
+        time_key = wall_time.replace(microsecond=0) if state.has_time else None
         return (*resolved, time_key)
 
     def diagnostics(self) -> dict[str, dict[str, object]]:
         return {
             device_id: {
                 "theme_id": state.theme.id,
+                "output_mode": state.output_mode,
                 "fps": state.fps,
                 "render_count": state.render_count,
                 "skipped_count": state.skipped_count,
                 "error_count": state.error_count,
                 "last_error": state.last_error,
                 "history_samples": sum(len(samples) for samples in state.history.values()),
+                "element_count": len(state.theme.doc["layers"]) if getattr(state.theme, "engine", "") == "studio2" else len(state.theme.elements),
+                "animated_elements": (sum(item["animation"] != "none" for item in state.theme.doc["layers"]) if getattr(state.theme, "engine", "") == "studio2"
+                                      else sum(item.animation != "none" for item in state.theme.elements)),
+                "resolver_cache": {
+                    "hits": self.resolver.cache_hits,
+                    "misses": self.resolver.cache_misses,
+                    "snapshots": len(self.resolver._snapshot_cache),
+                    "limit": self.resolver.snapshot_cache_size,
+                },
+                "renderer": state.renderer.diagnostics(),
             }
             for device_id, state in self._states.items()
         }

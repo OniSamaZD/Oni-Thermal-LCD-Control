@@ -154,7 +154,7 @@ class SensorThemeEditorWidgetTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
-        self.store = SensorThemeStore(Path(self.temp.name) / "user", ROOT / "assets" / "sensor-themes")
+        self.store = SensorThemeStore(Path(self.temp.name) / "user", Path(self.temp.name) / "empty-builtins")
         fixture = SensorThemeDocument(self.store); fixture.new("Editor Fixture"); fixture.add_element("sensor_value"); fixture.save()
         self.page = SensorThemeEditorPage(self.store, prompt_handler=lambda _action: "discard")
         self.page.resize(1500, 850); self.page.show(); self.app.processEvents()
@@ -165,6 +165,16 @@ class SensorThemeEditorWidgetTests(unittest.TestCase):
         self.assertEqual([self.page.left_tabs.tabText(index) for index in range(4)], ["Sensors", "Widgets", "Layers", "Layouts"])
         self.assertTrue({"New", "Open", "Save", "Save As", "Import", "Export", "Undo", "Redo"}.issubset(self.page.actions))
         self.assertGreater(self.page.canvas.width(), 500); self.assertGreater(self.page.properties.width(), 280)
+
+    def test_loading_native_theme_selects_matching_deployment_target(self):
+        compact = self.store.create("Compact Target", preset="0416:5302")
+        self.store.save(compact)
+        self.assertTrue(self.page.load_theme(compact.id))
+        self.app.processEvents()
+        self.assertEqual(self.page.apply_target.currentData(), ("0416:5302",))
+        self.assertTrue(self.page.load_theme("editor-fixture"))
+        self.app.processEvents()
+        self.assertEqual(self.page.apply_target.currentData(), ("0416:5408",))
 
     def test_theme_browser_shows_builtin_metadata_and_thumbnails(self):
         self.assertEqual(self.page.theme_list.count(), 1)
@@ -271,7 +281,7 @@ class SensorThemeEditorWidgetTests(unittest.TestCase):
     def test_repeated_edit_home_save_discard_cancel_is_non_reentrant_and_preserves_runtime(self):
         from thermalright_lcd.gui import MainWindow
         with patch.dict(os.environ,{"LOCALAPPDATA":self.temp.name}),patch("thermalright_lcd.gui.build_gui_sender",side_effect=lambda _device:DisabledHardwareSender()):
-            window=MainWindow();sessions=tuple(card.session for card in window.cards);window.open_theme_gallery();page=window.sensor_theme_editor
+            window=MainWindow();window.reconnect_timer.stop();sessions=tuple(card.session for card in window.cards);window.open_theme_gallery();page=window.sensor_theme_editor
             page.document.new("Navigation Stress","0416:5302");page.document.save();window.apply_sensor_theme(page.document.theme,page.document.asset_root,tuple(card.device_id for card in window.cards),1)
             legitimate={window,window.tray_menu};before=set(QApplication.topLevelWidgets());started=time.monotonic()
             for cycle in range(18):
