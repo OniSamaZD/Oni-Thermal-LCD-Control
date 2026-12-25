@@ -5,10 +5,12 @@
 //! app, so existing user themes, Studio 2 documents and packages load unchanged.
 
 pub mod media;
+pub mod migration;
 pub mod package;
 pub mod pil;
 pub mod py;
 pub mod render;
+pub mod runtime;
 pub mod sensor;
 pub mod store;
 pub mod studio2;

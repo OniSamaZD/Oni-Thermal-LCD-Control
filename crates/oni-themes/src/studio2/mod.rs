@@ -416,12 +416,12 @@ pub fn normalize_document(raw: &Value) -> Result<Value, Studio2Error> {
         None => "Untitled".into(),
     };
     let rotation = match raw.get("rotation") {
-        Some(v) if is_choice_int(v, &ROTATIONS) => v.as_i64().unwrap_or(0),
-        _ => 0,
+        Some(v) if is_choice_int(v, &ROTATIONS) => v.clone(),
+        _ => Value::from(0),
     };
     let fps = match raw.get("fps") {
-        Some(v) if is_choice_int(v, &FPS_CHOICES) => v.as_i64().unwrap_or(10),
-        _ => 10,
+        Some(v) if is_choice_int(v, &FPS_CHOICES) => v.clone(),
+        _ => Value::from(10),
     };
     let mut out = Map::new();
     out.insert("format".into(), FORMAT.into());
@@ -429,8 +429,8 @@ pub fn normalize_document(raw: &Value) -> Result<Value, Studio2Error> {
     out.insert("id".into(), doc_id.into());
     out.insert("name".into(), name.into());
     out.insert("display".into(), display.into());
-    out.insert("rotation".into(), rotation.into());
-    out.insert("fps".into(), fps.into());
+    out.insert("rotation".into(), rotation);
+    out.insert("fps".into(), fps);
     out.insert("background".into(), Value::Object(background));
     out.insert("layers".into(), Value::Array(layers));
     Ok(Value::Object(out))
