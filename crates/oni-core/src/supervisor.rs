@@ -41,6 +41,7 @@ pub struct DeviceSupervisor {
 
 impl DeviceSupervisor {
     pub fn new(discover: Discover, connect: Action, disconnect: Action, interval: Duration) -> Self {
+        let interval = interval.max(Duration::from_millis(10)); // a zero interval would spin
         Self { inner: Arc::new(Mutex::new(Inner { state: ConnectionState::Disconnected, metrics: SupervisorMetrics::default(), discover, connect, disconnect })), stop: Arc::new(AtomicBool::new(false)), interval, thread: None }
     }
 

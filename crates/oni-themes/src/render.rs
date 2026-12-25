@@ -47,14 +47,26 @@ pub struct RenderOptions<'a> {
 }
 
 /// Fixed-size LRU over (key -> value) used for the renderer caches.
+/// Bytes a cached value holds (entry-count limits alone let 128 full-canvas layers or 32 decoded
+/// photos reach gigabytes; Python had no byte cap, ONI now bounds both).
+trait Weight {
+    fn weight(&self) -> usize;
+}
+
+impl Weight for RgbaImage {
+    fn weight(&self) -> usize { self.as_raw().len() }
+}
+
 struct Lru<K, V> {
     map: HashMap<K, V>,
     order: VecDeque<K>,
     limit: usize,
+    max_bytes: usize,
+    bytes: usize,
 }
 
-impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
-    fn new(limit: usize) -> Self { Self { map: HashMap::new(), order: VecDeque::new(), limit } }
+impl<K: std::hash::Hash + Eq + Clone, V: Weight> Lru<K, V> {
+    fn new(limit: usize, max_bytes: usize) -> Self { Self { map: HashMap::new(), order: VecDeque::new(), limit, max_bytes, bytes: 0 } }
     fn get(&mut self, k: &K) -> Option<&V> {
         if self.map.contains_key(k) {
             if let Some(i) = self.order.iter().position(|x| x == k) {
@@ -65,17 +77,26 @@ impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
         self.map.get(k)
     }
     fn insert(&mut self, k: K, v: V) {
-        if self.map.insert(k.clone(), v).is_none() {
-            self.order.push_back(k);
+        self.bytes += v.weight();
+        match self.map.insert(k.clone(), v) {
+            None => self.order.push_back(k),
+            Some(old) => self.bytes -= old.weight(),
         }
-        while self.order.len() > self.limit {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
-            }
+        // keep at least the newest entry even when it alone exceeds the byte budget
+        while self.order.len() > self.limit || (self.bytes > self.max_bytes && self.order.len() > 1) {
+            if let Some(old) = self.order.pop_front()
+                && let Some(v) = self.map.remove(&old) {
+                    self.bytes -= v.weight();
+                }
         }
     }
     fn len(&self) -> usize { self.map.len() }
+    #[cfg(test)]
+    fn bytes(&self) -> usize { self.bytes }
 }
+
+pub const STATIC_LAYER_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+pub const IMAGE_CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Renderer diagnostics (`diagnostics()`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -120,8 +141,8 @@ const DYNAMIC_TYPES: [&str; 8] = ["line_graph", "area_graph", "clock", "date", "
 impl SensorThemeRenderer {
     pub fn new(fonts: FontLibrary) -> Self {
         Self {
-            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), image_cache: Lru::new(32), background_cache: None, smooth_values: HashMap::new(),
-            render_times_ms: VecDeque::with_capacity(240), static_layers: Lru::new(128), prefix_cache: None,
+            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), image_cache: Lru::new(32, IMAGE_CACHE_BUDGET_BYTES), background_cache: None, smooth_values: HashMap::new(),
+            render_times_ms: VecDeque::with_capacity(240), static_layers: Lru::new(128, STATIC_LAYER_BUDGET_BYTES), prefix_cache: None,
             background_cache_hits: 0, image_cache_hits: 0, static_layer_hits: 0, static_prefix_hits: 0, render_count: 0,
         }
     }
@@ -694,3 +715,31 @@ where
 
 /// A grey mask filled with one value (helper for callers building overlays).
 pub fn solid_mask(w: u32, h: u32, v: u8) -> GrayImage { GrayImage::from_pixel(w, h, image::Luma([v])) }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn layer_cache_is_bounded_by_bytes_and_entries() {
+        let mut lru: Lru<u32, RgbaImage> = Lru::new(128, 10 * 1920 * 462 * 4);
+        for i in 0..40 {
+            lru.insert(i, RgbaImage::new(1920, 462));
+        }
+        assert_eq!(lru.len(), 10);
+        assert!(lru.bytes() <= 10 * 1920 * 462 * 4);
+        assert!(lru.get(&39).is_some() && lru.get(&0).is_none());
+        // replacing an entry keeps the byte count exact
+        lru.insert(39, RgbaImage::new(10, 10));
+        assert_eq!(lru.bytes(), 9 * 1920 * 462 * 4 + 400);
+        // a single oversized entry is still cached (newest kept)
+        let mut small: Lru<u32, RgbaImage> = Lru::new(4, 100);
+        small.insert(1, RgbaImage::new(100, 100));
+        assert_eq!(small.len(), 1);
+        small.insert(2, RgbaImage::new(1, 1));
+        assert_eq!(small.len(), 1);
+        let mut many: Lru<u32, RgbaImage> = Lru::new(3, usize::MAX);
+        for i in 0..10 { many.insert(i, RgbaImage::new(1, 1)); }
+        assert_eq!(many.len(), 3);
+    }
+}
