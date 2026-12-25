@@ -20,6 +20,122 @@ from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushBu
 BG = "#0b0719"; PANEL = "#130c26"; PANEL_2 = "#1a1033"; BORDER = "#34205f"; BORDER_SOFT = "#251845"
 ACCENT = "#8b5cf6"; ACCENT_2 = "#a855f7"; ACCENT_HI = "#c084fc"; TEXT = "#f4efff"; MUTED = "#a99cc9"; FAINT = "#7c6f9f"
 GOOD = "#22c55e"; WARN = "#fbbf24"; BAD = "#fb7185"
+PALETTE_NAMES = ("BG", "PANEL", "PANEL_2", "BORDER", "BORDER_SOFT", "ACCENT", "ACCENT_2", "ACCENT_HI", "TEXT", "MUTED", "FAINT", "GOOD", "WARN", "BAD")
+_BASE_PALETTE = {name: globals()[name] for name in PALETTE_NAMES}
+
+
+# ---- colour themes ----------------------------------------------------------------------------------------------------
+# The modern shell is drawn in the Celestial violet. Every other ONI colour theme re-hues that design instead of having
+# a second layout: colours (and artwork pixels) in the violet band are turned to the theme's hue, everything else
+# (skin tones, the green/amber/red status colours, white text) stays as drawn. Monochrome takes the saturation out.
+VIOLET_HUE = 262.0
+THEME_HUES = {"ONI Celestial": None, "ONI Blue": (212.0, 1.0), "Crimson": (350.0, 1.0), "Cyberpunk": (183.0, 1.0),
+              "Neon Purple": (286.0, 1.0), "Emerald": (158.0, 1.0), "Monochrome": (VIOLET_HUE, .1)}
+
+
+class _ThemeState:
+    name = "ONI Celestial"; shift = 0.0; saturation = 1.0
+
+
+THEME = _ThemeState()
+
+
+def _band_weight(hue: float) -> float:
+    """1 inside the violet/blue band the design is drawn in (215..320 degrees), easing to 0 over 25 degrees."""
+    if 215 <= hue <= 320: return 1.0
+    distance = 215 - hue if hue < 215 else hue - 320
+    return max(0.0, 1 - distance / 25)
+
+
+def _tint_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
+    if THEME.shift == 0 and THEME.saturation == 1: return r, g, b
+    import colorsys
+    h, l, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255); weight = _band_weight(h * 360) if sat > .04 else 0.0
+    if weight <= 0: return r, g, b
+    h = (h + THEME.shift * weight / 360) % 1; sat = sat * (1 - weight * (1 - THEME.saturation))
+    nr, ng, nb = colorsys.hls_to_rgb(h, l, sat); return round(nr * 255), round(ng * 255), round(nb * 255)
+
+
+_TINT_CACHE: dict = {}
+_THEMED_VALUES: set = set()
+
+
+def tint(color: str) -> str:
+    """A design colour ('#rrggbb') in the active colour theme. Palette constants are already themed and pass through."""
+    if THEME.shift == 0 and THEME.saturation == 1: return color
+    if color in _THEMED_VALUES: return color
+    key = (THEME.name, color)
+    if key not in _TINT_CACHE:
+        value = color.lstrip("#")
+        if len(value) != 6: return color
+        r, g, b = _tint_rgb(int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)); _TINT_CACHE[key] = f"#{r:02x}{g:02x}{b:02x}"
+    return _TINT_CACHE[key]
+
+
+def tc(r: int, g: int, b: int, a: int = 255) -> QColor:
+    """QColor(r, g, b, a) of a design colour, in the active colour theme."""
+    nr, ng, nb = _tint_rgb(r, g, b); return QColor(nr, ng, nb, a)
+
+
+def tint_css(css: str) -> str:
+    """Every #rrggbb and rgb()/rgba() in a stylesheet, in the active colour theme."""
+    if THEME.shift == 0 and THEME.saturation == 1: return css
+    css = re.sub(r"#[0-9a-fA-F]{6}\b", lambda m: tint(m.group(0)), css)
+    def rgba(m):
+        r, g, b = _tint_rgb(int(m.group(2)), int(m.group(3)), int(m.group(4))); return f"{m.group(1)}({r}, {g}, {b}{m.group(5)})"
+    return re.sub(r"(rgba?)\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*((?:,\s*[\d.]+\s*)?)\)", rgba, css)
+
+
+_PIXMAP_CACHE: dict = {}
+
+
+def themed_pixmap(path) -> QPixmap:
+    """An artwork file re-hued for the active colour theme (cached; the Celestial theme loads the file as is)."""
+    path = str(path)
+    if THEME.shift == 0 and THEME.saturation == 1: return QPixmap(path)
+    key = (THEME.name, path)
+    if key not in _PIXMAP_CACHE:
+        try:
+            import numpy as np
+            from PIL import Image
+            from PySide6.QtGui import QImage
+            with Image.open(path) as source: image = source.convert("RGBA")
+            rgb = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.int16).copy(); alpha = np.asarray(image)[:, :, 3]
+            hue = rgb[:, :, 0].astype(np.float32) * (360 / 255); sat = rgb[:, :, 1]
+            weight = np.clip(np.where((hue >= 215) & (hue <= 320), 1.0, 1 - np.minimum(np.abs(hue - 215), np.abs(hue - 320)) / 25), 0, 1)
+            weight = np.where(sat > 10, weight, 0).astype(np.float32)
+            rgb[:, :, 0] = np.round((hue + THEME.shift * weight) % 360 * (255 / 360)).astype(np.int16)
+            rgb[:, :, 1] = np.round(sat * (1 - weight * (1 - THEME.saturation))).astype(np.int16)
+            turned = Image.fromarray(rgb.astype(np.uint8), "HSV").convert("RGB"); turned.putalpha(Image.fromarray(alpha))
+            data = turned.tobytes(); qimage = QImage(data, turned.width, turned.height, turned.width * 4, QImage.Format_RGBA8888).copy()
+            _PIXMAP_CACHE[key] = QPixmap.fromImage(qimage)
+        except Exception:
+            _PIXMAP_CACHE[key] = QPixmap(path)
+    return _PIXMAP_CACHE[key]
+
+
+def layout_tip_css() -> str:
+    """The 'use Oni maximized' hint as a glass card that matches the modern shell."""
+    return tint_css(f"QFrame#layoutRecommendation {{ background: rgba(14, 9, 30, 238); border: 1px solid {_BASE_PALETTE['BORDER']}; border-radius: 10px; }}"
+                    f" QFrame#layoutRecommendation QLabel {{ color: {_BASE_PALETTE['TEXT']}; background: transparent; font-size: 12px; }}"
+                    f" QFrame#layoutRecommendation QToolButton {{ color: {_BASE_PALETTE['MUTED']}; background: transparent; border: none; }}")
+
+
+def set_color_theme(name: str) -> bool:
+    """Switch the modern shell's colours to an ONI theme. Returns True when anything changed (the shell is then rebuilt
+    by its controller). Updates these module constants and the copies the page modules imported."""
+    hue = THEME_HUES.get(name, THEME_HUES["ONI Blue"])
+    shift, saturation = (0.0, 1.0) if hue is None else (hue[0] - VIOLET_HUE, hue[1])
+    if (THEME.name, THEME.shift, THEME.saturation) == (name, shift, saturation): return False
+    THEME.name, THEME.shift, THEME.saturation = name, shift, saturation
+    _THEMED_VALUES.clear(); values = {key: tint(value) for key, value in _BASE_PALETTE.items()}
+    globals().update(values); _THEMED_VALUES.update(v for k, v in values.items() if v != _BASE_PALETTE[k])
+    for module_name in ("pages", "devices", "shell", "studio", "cinematic"):
+        module = sys.modules.get(f"{__package__}.{module_name}")
+        if module is None: continue
+        for key, value in values.items():
+            if hasattr(module, key): setattr(module, key, value)
+    return True
 
 
 def asset_path(name: str) -> Path:
@@ -67,7 +183,8 @@ def scale_css(text: str) -> str:
     return re.sub(r"(-?\d+(?:\.\d+)?)px", convert, text)
 
 
-def label(text: str = "", size: float = 13, weight: int = 400, color: str = TEXT, *, wrap: bool = False, rich: bool = False) -> QLabel:
+def label(text: str = "", size: float = 13, weight: int = 400, color: str | None = None, *, wrap: bool = False, rich: bool = False) -> QLabel:
+    color = TEXT if color is None else (tint(color) if color.startswith("#") else color)
     widget = QLabel(text); widget.setStyleSheet(f"font-size: {px(size)}px; font-weight: {weight}; color: {color}; background: transparent;")
     if wrap: widget.setWordWrap(True)
     if rich: widget.setTextFormat(Qt.RichText)
@@ -298,7 +415,8 @@ def _glyph(painter: QPainter, name: str, r: QRectF) -> None:
     painter.drawPath(p)
 
 
-def celestial_icon(name: str, size: int = 22, color: str = TEXT, *, filled: bool = False) -> QIcon:
+def celestial_icon(name: str, size: int = 22, color: str | None = None, *, filled: bool = False) -> QIcon:
+    color = TEXT if color is None else (tint(color) if color.startswith("#") else color)
     pixmap = QPixmap(size * 2, size * 2); pixmap.fill(Qt.transparent); pixmap.setDevicePixelRatio(2)
     painter = QPainter(pixmap); painter.setRenderHint(QPainter.Antialiasing)
     painter.setPen(QPen(QColor(color), max(1.4, size / 14), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -311,14 +429,13 @@ def celestial_icon(name: str, size: int = 22, color: str = TEXT, *, filled: bool
 
 def stylesheet() -> str:
     """The Celestial stylesheet at the current scale."""
-    colors = dict(BG=BG, PANEL=PANEL, PANEL_2=PANEL_2, BORDER=BORDER, BORDER_SOFT=BORDER_SOFT, ACCENT=ACCENT, ACCENT_2=ACCENT_2, ACCENT_HI=ACCENT_HI,
-                  TEXT=TEXT, MUTED=MUTED, FAINT=FAINT, CHEVRON=CHEVRON, KNOB_ON=KNOB_ON, KNOB_OFF=KNOB_OFF)
-    return scale_css(STYLE_TEMPLATE.format(**colors))
+    colors = dict(_BASE_PALETTE, CHEVRON=CHEVRON, KNOB_ON=KNOB_ON, KNOB_OFF=KNOB_OFF)   # design colours; tint_css themes them once
+    return scale_css(tint_css(STYLE_TEMPLATE.format(**colors)))
 
 
 def grid_tile() -> QPixmap:
     """Dark canvas backdrop with a faint grid, as behind the reference canvas."""
-    step = max(12, px(24)); tile = QPixmap(step, step); tile.fill(QColor("#0b0718")); painter = QPainter(tile); painter.setPen(QPen(QColor(46, 30, 84, 150), 1))
+    step = max(12, px(24)); tile = QPixmap(step, step); tile.fill(QColor(tint("#0b0718"))); painter = QPainter(tile); painter.setPen(QPen(tc(46, 30, 84, 150), 1))
     painter.drawLine(0, 0, step - 1, 0); painter.drawLine(0, 0, 0, step - 1); painter.end(); return tile
 
 
@@ -337,9 +454,9 @@ class IconTile(QWidget):
     def _render(self, painter, w, h):
         painter.setRenderHint(QPainter.Antialiasing); r = QRectF(0, 0, w, h).adjusted(1, 1, -1, -1); radius = r.width() * .25
         gradient = QLinearGradient(r.topLeft(), r.bottomRight())
-        gradient.setColorAt(0, QColor("#7c3aed" if self.active else "#2a1752")); gradient.setColorAt(1, QColor("#a855f7" if self.active else "#160d2e"))
+        gradient.setColorAt(0, QColor(tint("#7c3aed" if self.active else "#2a1752"))); gradient.setColorAt(1, QColor(tint("#a855f7" if self.active else "#160d2e")))
         painter.setBrush(gradient); painter.setPen(QPen(QColor(ACCENT_HI if self.active else BORDER), 1)); painter.drawRoundedRect(r, radius, radius)
-        painter.setPen(QPen(QColor("#ffffff" if self.active else ACCENT_HI), max(1.5, r.width() / 24), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(tint("#ffffff") if self.active else ACCENT_HI), max(1.5, r.width() / 24), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); painter.setBrush(Qt.NoBrush)
         inset = r.width() * .24; _glyph(painter, self.name, r.adjusted(inset, inset, -inset, -inset)); painter.end()
 
     def paintEvent(self, _event):
@@ -383,7 +500,7 @@ class ArtLabel(QWidget):
     at every size, and `keep` (a fraction box) stays fully visible whenever it fits."""
     def __init__(self, asset: str, *, radius: int = 14, fade_left: bool = False, fade_bottom: bool = False, focus: tuple[float, float] = (.5, .5),
                  keep: tuple[float, float, float, float] | None = None, parent=None):
-        super().__init__(parent); self.pixmap = QPixmap(str(asset_path(asset))); self.radius = radius; self.fade_left = fade_left; self.fade_bottom = fade_bottom
+        super().__init__(parent); self.pixmap = themed_pixmap((asset_path(asset))); self.radius = radius; self.fade_left = fade_left; self.fade_bottom = fade_bottom
         self.focus = focus; self.keep = keep; self._scaled = None; self._scaled_for = QSize()
 
     def art_rect(self, width: float | None = None, height: float | None = None) -> QRectF:
@@ -406,9 +523,9 @@ class ArtLabel(QWidget):
                 self._scaled = self.pixmap.scaled(wanted, Qt.KeepAspectRatio, Qt.SmoothTransformation); self._scaled.setDevicePixelRatio(ratio); self._scaled_for = wanted
             painter.drawPixmap(target.topLeft(), self._scaled)
         if self.fade_left:
-            g = QLinearGradient(0, 0, rect.width() * .42, 0); g.setColorAt(0, QColor(11, 7, 25, 235)); g.setColorAt(1, QColor(11, 7, 25, 0)); painter.fillRect(rect, g)
+            g = QLinearGradient(0, 0, rect.width() * .42, 0); g.setColorAt(0, tc(11, 7, 25, 235)); g.setColorAt(1, tc(11, 7, 25, 0)); painter.fillRect(rect, g)
         if self.fade_bottom:
-            g = QLinearGradient(0, rect.height() * .62, 0, rect.height()); g.setColorAt(0, QColor(11, 7, 25, 0)); g.setColorAt(1, QColor(11, 7, 25, 255)); painter.fillRect(rect, g)
+            g = QLinearGradient(0, rect.height() * .62, 0, rect.height()); g.setColorAt(0, tc(11, 7, 25, 0)); g.setColorAt(1, tc(11, 7, 25, 255)); painter.fillRect(rect, g)
         painter.end()
 
 
@@ -434,7 +551,7 @@ class BannerArt(QWidget):
     MAX_ART_SCALE = 2.0   # absolute, relative to the 1422 x 190 crop (1:1 of the 2x Lanczos master): no blur, no ballooning
 
     def __init__(self, art_height: int, parent=None):
-        super().__init__(parent); self.band_height = art_height; self.source = QPixmap(str(asset_path("header.png"))); self.source2x = QPixmap(str(asset_path("header-hires.png")))
+        super().__init__(parent); self.band_height = art_height; self.source = themed_pixmap((asset_path("header.png"))); self.source2x = themed_pixmap((asset_path("header-hires.png")))
         for master in (self.source, self.source2x): master.setDevicePixelRatio(1)   # sizes below are device pixels
         self.compact = False; self.inset = 0; self._cache_key = None; self._cache = None; self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
 
@@ -453,8 +570,8 @@ class BannerArt(QWidget):
         ratio = self.devicePixelRatioF(); size = self.size(); canvas = QPixmap(round(size.width() * ratio), round(size.height() * ratio)); canvas.setDevicePixelRatio(ratio)
         canvas.fill(QColor(BG)); painter = QPainter(canvas); painter.setRenderHint(QPainter.Antialiasing); painter.setRenderHint(QPainter.SmoothPixmapTransform)
         rect = QRectF(0, 0, size.width(), size.height())
-        sky = QLinearGradient(0, 0, 0, rect.height()); sky.setColorAt(0, QColor("#140b2e")); sky.setColorAt(.6, QColor("#0f0824")); sky.setColorAt(1, QColor(BG)); painter.fillRect(rect, sky)
-        for fx, fy, radius, color in ((.12, .1, .35, QColor(124, 58, 237, 55)), (.86, .05, .3, QColor(192, 132, 252, 45)), (.5, .9, .5, QColor(91, 33, 182, 30))):
+        sky = QLinearGradient(0, 0, 0, rect.height()); sky.setColorAt(0, QColor(tint("#140b2e"))); sky.setColorAt(.6, QColor(tint("#0f0824"))); sky.setColorAt(1, QColor(BG)); painter.fillRect(rect, sky)
+        for fx, fy, radius, color in ((.12, .1, .35, tc(124, 58, 237, 55)), (.86, .05, .3, tc(192, 132, 252, 45)), (.5, .9, .5, tc(91, 33, 182, 30))):
             glow = QRadialGradient(rect.width() * fx, rect.height() * fy, max(rect.width(), rect.height()) * radius); glow.setColorAt(0, color); glow.setColorAt(1, QColor(color.red(), color.green(), color.blue(), 0)); painter.fillRect(rect, glow)
         art = self.art_geometry(rect.width())
         if not art.isEmpty() and art.width() < rect.width() - 1:
@@ -466,7 +583,7 @@ class BannerArt(QWidget):
         stars = random.Random(4711)
         for _ in range(int(rect.width() * rect.height() / 2600)):
             x = stars.random() * rect.width(); y = stars.random() * rect.height() * .8; alpha = int(40 + stars.random() * 150); radius = .5 + stars.random() * 1.1
-            painter.setPen(Qt.NoPen); painter.setBrush(QColor(230, 220, 255, alpha)); painter.drawEllipse(QPointF(x, y), radius, radius)
+            painter.setPen(Qt.NoPen); painter.setBrush(tc(230, 220, 255, alpha)); painter.drawEllipse(QPointF(x, y), radius, radius)
         if not art.isEmpty():
             master = self.source2x if (art.height() * ratio > ART_H * 1.05 and not self.source2x.isNull()) else self.source
             scaled = master.scaled(QSize(round(art.width() * ratio), round(art.height() * ratio)), Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -474,16 +591,16 @@ class BannerArt(QWidget):
             if art.width() < rect.width() - 1:   # soft side edges where the sky continues
                 faded = QPixmap(scaled.size()); faded.setDevicePixelRatio(1); faded.fill(Qt.transparent); fp = QPainter(faded); fp.drawPixmap(0, 0, scaled)
                 fp.setCompositionMode(QPainter.CompositionMode_DestinationIn); edge = QLinearGradient(0, 0, faded.width(), 0)
-                edge.setColorAt(0, QColor(0, 0, 0, 0)); edge.setColorAt(.12, QColor(0, 0, 0, 255)); edge.setColorAt(.88, QColor(0, 0, 0, 255)); edge.setColorAt(1, QColor(0, 0, 0, 0))
+                edge.setColorAt(0, tc(0, 0, 0, 0)); edge.setColorAt(.12, tc(0, 0, 0, 255)); edge.setColorAt(.88, tc(0, 0, 0, 255)); edge.setColorAt(1, tc(0, 0, 0, 0))
                 fp.fillRect(faded.rect(), edge); fp.end(); scaled = faded
             scaled.setDevicePixelRatio(ratio); painter.drawPixmap(art.topLeft(), scaled)
             bottom = min(art.bottom(), rect.height()); fade_top = art.top() + art.height() * .74
-            g = QLinearGradient(0, fade_top, 0, max(fade_top + 1, bottom)); g.setColorAt(0, QColor(15, 8, 36, 0)); g.setColorAt(1, QColor(15, 8, 36, 255))
+            g = QLinearGradient(0, fade_top, 0, max(fade_top + 1, bottom)); g.setColorAt(0, tc(15, 8, 36, 0)); g.setColorAt(1, tc(15, 8, 36, 255))
             painter.fillRect(QRectF(0, fade_top, rect.width(), bottom - fade_top + 1), g)
         if self.compact:   # compact banners carry the page title on the left: keep it readable over the artwork
-            side = QLinearGradient(self.inset, 0, self.inset + min(rect.width() * .5, 760 * SCALE.value), 0); side.setColorAt(0, QColor(11, 7, 25, 225)); side.setColorAt(.55, QColor(11, 7, 25, 150)); side.setColorAt(1, QColor(11, 7, 25, 0))
+            side = QLinearGradient(self.inset, 0, self.inset + min(rect.width() * .5, 760 * SCALE.value), 0); side.setColorAt(0, tc(11, 7, 25, 225)); side.setColorAt(.55, tc(11, 7, 25, 150)); side.setColorAt(1, tc(11, 7, 25, 0))
             painter.fillRect(QRectF(0, 0, rect.width(), rect.height()), side)
-        low = QLinearGradient(0, rect.height() * .55, 0, rect.height()); low.setColorAt(0, QColor(11, 7, 25, 0)); low.setColorAt(1, QColor(11, 7, 25, 255))
+        low = QLinearGradient(0, rect.height() * .55, 0, rect.height()); low.setColorAt(0, tc(11, 7, 25, 0)); low.setColorAt(1, tc(11, 7, 25, 255))
         painter.fillRect(QRectF(0, rect.height() * .55, rect.width(), rect.height() * .45 + 1), low)
         painter.end(); return canvas
 
@@ -602,8 +719,8 @@ class ElidedLabel(QLabel):
 
 class Sparkline(QWidget):
     """A small history line (values 0..100) for live meters; repaints only when a sample is added."""
-    def __init__(self, color: str = ACCENT_HI, parent=None):
-        super().__init__(parent); self.values: list[float] = []; self.color = QColor(color); self.setMinimumHeight(px(36)); self.setMaximumHeight(px(56))
+    def __init__(self, color: str | None = None, parent=None):
+        super().__init__(parent); self.values: list[float] = []; self.color = QColor(ACCENT_HI if color is None else color); self.setMinimumHeight(px(36)); self.setMaximumHeight(px(56))
 
     def add(self, value: float, keep: int = 60):
         self.values.append(max(0.0, min(100.0, float(value)))); del self.values[:-keep]; self.update()

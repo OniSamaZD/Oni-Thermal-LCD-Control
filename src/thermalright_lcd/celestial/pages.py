@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import fps_profiles
-from .kit import (ACCENT_2, ACCENT_HI, BAD, BORDER, FAINT, GOOD, MUTED, SCALE, TEXT, WARN, ElidedLabel, IconTile, MetricTile, ResizeWatcher, button, celestial_icon, label, panel, px,
+from .kit import (tint, ACCENT_2, ACCENT_HI, BAD, BORDER, FAINT, GOOD, MUTED, SCALE, TEXT, WARN, ElidedLabel, IconTile, MetricTile, ResizeWatcher, button, celestial_icon, label, panel, px,
                   section_header)
 
 MAX_CONTENT = 2600   # reference px: beyond this the page content is centred (no stretched, empty panels)
@@ -413,7 +413,7 @@ class MediaPage(CelestialPage):
         self.stack.addWidget(self.listing); lib.addWidget(self.stack, 1); self.listing.currentItemChanged.connect(lambda *_: self._details()); self.listing.itemClicked.connect(lambda _i: self.use_selected())
         self.listing.setToolTip("Click a picture to show it on the target display")
         self.detail, det = _card("Selected", "image"); self.detail_image = QLabel(); self.detail_image.setAlignment(Qt.AlignCenter); self.detail_image.setMinimumHeight(px(170))
-        self.detail_image.setStyleSheet(f"background: #07040f; border: 1px solid {BORDER}; border-radius: {px(10)}px;"); det.addWidget(self.detail_image)
+        self.detail_image.setStyleSheet(f"background: {tint('#07040f')}; border: 1px solid {BORDER}; border-radius: {px(10)}px;"); det.addWidget(self.detail_image)
         self.detail_name = label("Nothing selected", 15, 600, wrap=True); self.detail_info = label("", 12, 400, MUTED, wrap=True); det.addWidget(self.detail_name); det.addWidget(self.detail_info)
         self.use_button = button("Show on Display", "check", kind="celPrimary", slot=self.use_selected); self.studio_button = button("New Project from Media", "studio", slot=self.project_from_selected)
         self.remove_button = button("Remove from Library", kind="celDanger", slot=self.remove_selected)
@@ -507,7 +507,7 @@ class ThemesPage(CelestialPage):
         self.gallery, gal = _card("Gallery", "themes"); self.listing = _grid_list(); self.listing.setIconSize(QSize(px(260), px(86))); self.listing.setGridSize(QSize(px(284), px(140))); self.listing.setMinimumHeight(px(380))
         gal.addWidget(self.listing, 1); self.listing.currentItemChanged.connect(lambda *_: self._details()); self.listing.itemDoubleClicked.connect(lambda _i: self.edit())
         self.detail, det = _card("Selected Theme", "studio"); self.detail_image = QLabel(); self.detail_image.setAlignment(Qt.AlignCenter); self.detail_image.setMinimumHeight(px(150))
-        self.detail_image.setStyleSheet(f"background: #07040f; border: 1px solid {BORDER}; border-radius: {px(10)}px;"); det.addWidget(self.detail_image)
+        self.detail_image.setStyleSheet(f"background: {tint('#07040f')}; border: 1px solid {BORDER}; border-radius: {px(10)}px;"); det.addWidget(self.detail_image)
         self.detail_name = label("", 16, 600, wrap=True); self.detail_info = label("", 12, 400, MUTED, wrap=True); det.addWidget(self.detail_name); det.addWidget(self.detail_info)
         self.edit_button = button("Edit in Display Studio", "studio", kind="celPrimary", slot=self.edit)
         self.apply_button = button("Apply to Display", "check", kind="celDeep", slot=lambda: self._browser("apply"), tip="Sends the theme to the selected LCD")
@@ -555,7 +555,7 @@ class ThemesPage(CelestialPage):
     def _placeholder(self) -> QIcon:
         """Icon-sized blank so uniform item sizes are measured with the icon, not text-only (thumbnails arrive later)."""
         if getattr(self, "_blank", None) is None:
-            blank = QPixmap(self.listing.iconSize()); blank.fill(QColor("#0b0718")); self._blank = QIcon(blank)
+            blank = QPixmap(self.listing.iconSize()); blank.fill(QColor(tint("#0b0718"))); self._blank = QIcon(blank)
         return self._blank
 
     def _render_next(self):
@@ -771,8 +771,11 @@ class SettingsPage(CelestialPage):
         self.motion = QComboBox(); self.motion.addItem("Automatic (Windows setting)", "")
         for mode in MODES: self.motion.addItem(mode, mode)
         self.motion.setCurrentIndex(max(0, self.motion.findData(getattr(window.settings, "celestial_motion", ""))))
-        self.motion.setToolTip("Celestial animation: parallax, glass reveals, page transitions. Automatic follows Windows' Animation effects setting.")
-        for text, control in (("Theme", self.theme), ("Interaction effects", self.effects), ("Celestial motion", self.motion)): layout.addWidget(label(text, 12, 600, MUTED)); layout.addWidget(control)
+        self.motion.setToolTip("Interface animation: parallax, glass reveals, page transitions. Automatic follows Windows' Animation effects setting.")
+        self.layout_style = QComboBox(); self.layout_style.addItem("Modern", False); self.layout_style.addItem("Classic", True); self.layout_style.setCurrentIndex(1 if getattr(window.settings, "classic_layout", False) else 0)
+        self.layout_style.setToolTip("Modern is the current ONI layout for every theme. Classic keeps the older sidebar layout.")
+        self.layout_style.currentIndexChanged.connect(lambda _i: QTimer.singleShot(0, lambda: window.set_classic_layout(bool(self.layout_style.currentData()), persist=True)))
+        for text, control in (("Theme", self.theme), ("Layout", self.layout_style), ("Interaction effects", self.effects), ("Motion", self.motion)): layout.addWidget(label(text, 12, 600, MUTED)); layout.addWidget(control)
         layout.addStretch(1); self.cards.append(frame)
         frame, layout = _card("Displays, Sensors & Defaults", "settings"); self.sensor_interval = QComboBox(); self.sensor_interval.addItems(("250", "500", "1000", "2000")); self.sensor_interval.setCurrentText(str(window.settings.sensor_interval_ms))
         self.close_behavior = QComboBox(); self.close_behavior.addItem("Minimize to tray", "minimize_to_tray"); self.close_behavior.addItem("Exit application", "exit_application"); self.close_behavior.setCurrentIndex(max(0, self.close_behavior.findData(window.settings.close_button_behavior)))
@@ -841,7 +844,7 @@ class MediaStage(QLabel):
     def __init__(self, card, empty_text: str = ""):
         super().__init__(); self._card = card if callable(card) else (lambda: card); self._drag = None; self.empty_text = empty_text
         self.setAlignment(Qt.AlignCenter); self.setFocusPolicy(Qt.StrongFocus); self.setToolTip(self.HINT); self.setCursor(Qt.OpenHandCursor)
-        self.setStyleSheet(f"background: #07040f; border: 1px solid {BORDER}; border-radius: {px(10)}px; color: {MUTED}; font-size: {px(14)}px;")
+        self.setStyleSheet(f"background: {tint('#07040f')}; border: 1px solid {BORDER}; border-radius: {px(10)}px; color: {MUTED}; font-size: {px(14)}px;")
 
     def card(self):
         card = self._card(); return card if card is not None and getattr(card, "path", None) else None
@@ -1131,7 +1134,7 @@ def _monitor_layouts_card(page) -> QFrame:
     row.addWidget(label("Display", 12, 600, MUTED)); row.addWidget(page.layout_target, 1); row.addWidget(label("Theme / layout", 12, 600, MUTED)); row.addWidget(page.layout_choice, 2); lay.addLayout(row)
     page.layout_preview = QLabel(); page.layout_preview.setAlignment(Qt.AlignCenter); page.layout_preview.setFixedHeight(px(170))
     page.layout_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)  # the pixmap must never widen the page (it fed back into its own size)
-    page.layout_preview.setStyleSheet(f"background: #07040f; border: 1px solid {BORDER}; border-radius: {px(10)}px; color: {MUTED}; font-size: {px(13)}px;"); lay.addWidget(page.layout_preview)
+    page.layout_preview.setStyleSheet(f"background: {tint('#07040f')}; border: 1px solid {BORDER}; border-radius: {px(10)}px; color: {MUTED}; font-size: {px(13)}px;"); lay.addWidget(page.layout_preview)
     page.layout_status = label("", 12, 400, MUTED, wrap=True); lay.addWidget(page.layout_status)
     actions = QHBoxLayout(); actions.addStretch(1)
     for text, icon, kind, slot in (("Apply to LCD", "check", "celPrimary", classic.play), ("Sensor + Media", "layers", "celDeep", classic.overlay), ("Stop", "square", "celDanger", classic.stop)):

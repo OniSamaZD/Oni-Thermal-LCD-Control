@@ -13,7 +13,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QSizeGrip, QStackedWidget, QVBoxLayout, QWidget
 
 from .motion import MOTION
-from .kit import (ACCENT_2, BAD, BORDER, CARD_FACE, GOOD, MUTED, SCALE, ArtLabel, BannerArt, NavButton, ResizeWatcher, TitleControls, WindowDrag, asset_path,
+from .kit import (tint, themed_pixmap, ACCENT_2, BAD, BORDER, CARD_FACE, GOOD, MUTED, SCALE, ArtLabel, BannerArt, NavButton, ResizeWatcher, TitleControls, WindowDrag, asset_path,
                   button, celestial_icon, label, px, scale_css, scale_for, stylesheet)
 
 
@@ -30,11 +30,11 @@ class CelestialRail(QFrame):
         super().__init__(parent); self.setObjectName("celestialRail"); self.setProperty("cel", True); self.setProperty("celbg", True); self.setFixedWidth(px(250))
         root = QVBoxLayout(self); root.setContentsMargins(px(17), px(16), px(13), px(12)); root.setSpacing(px(6))
         self.brand = QWidget(); self.brand.setFixedHeight(px(140)); brand = QHBoxLayout(self.brand); brand.setContentsMargins(px(10), 0, 0, 0); brand.setSpacing(px(6))
-        mask = QLabel(); logo = QPixmap(str(asset_path("logo-mask.png"))); mask.setPixmap(logo.scaledToHeight(px(120), Qt.SmoothTransformation)); mask.setFixedWidth(px(94)); mask.setAlignment(Qt.AlignTop); brand.addWidget(mask)
+        mask = QLabel(); logo = themed_pixmap((asset_path("logo-mask.png"))); mask.setPixmap(logo.scaledToHeight(px(120), Qt.SmoothTransformation)); mask.setFixedWidth(px(94)); mask.setAlignment(Qt.AlignTop); brand.addWidget(mask)
         words = QVBoxLayout(); words.setSpacing(0); words.setContentsMargins(0, 0, 0, 0)
         words.addWidget(label("ONI", 54, 800, ACCENT_2)); words.addWidget(label("THERMALRIGHT\nLCD CONTROL", 13, 500, "#ece6ff"))
         badge = label(f"{version} Studio", 12, 400, "white"); badge.setAlignment(Qt.AlignCenter); badge.setFixedHeight(px(24))
-        badge.setStyleSheet(f"font-size: {px(12)}px; color: white; border: 1px solid {BORDER}; border-radius: {px(7)}px; padding: 0 {px(10)}px; background: #160d2e;")
+        badge.setStyleSheet(f"font-size: {px(12)}px; color: white; border: 1px solid {BORDER}; border-radius: {px(7)}px; padding: 0 {px(10)}px; background: {tint('#160d2e')};")
         words.addSpacing(px(8)); words.addWidget(badge, 0, Qt.AlignLeft); words.addStretch(1); brand.addLayout(words, 1)
         root.addWidget(self.brand); root.addSpacing(px(10))
         # Animated selection: one glow slides between destinations instead of each button switching its own background.

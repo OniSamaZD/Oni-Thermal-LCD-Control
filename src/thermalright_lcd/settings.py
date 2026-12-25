@@ -23,6 +23,7 @@ class AppSettings:
     hardware_decode:bool=False
     effects_enabled:bool=True
     theme_name:str="ONI Blue"
+    classic_layout:bool=False   # True keeps the older sidebar layout; by default every theme uses the modern shell
     celestial_motion:str=""   # "" = automatic (Windows animation setting); else Full Cinematic / Balanced / Reduced Motion / Off
     performance_mode:str="Normal";sensor_interval_ms:int=500
     last_media_directory:str=""
@@ -71,9 +72,10 @@ class SettingsStore:
         known={k:raw.get(k,getattr(AppSettings(),k)) for k in (
             "start_minimized","close_to_tray","close_button_behavior","start_with_windows","minimize_to_tray",
             "restore_previous_media","auto_reconnect","remember_window_position","default_fps","default_display_mode","stale_frame_dropping",
-            "resume_playback","hardware_decode","effects_enabled","theme_name","celestial_motion","performance_mode","sensor_interval_ms","last_media_directory","media_library","sensor_favorites","recent_sensors","sensor_theme_favorites","recent_sensor_themes","monitor_layouts","monitor_layout_library","monitor_theme_bindings","designer_geometry","window_geometry","window_maximized","sidebar_expanded","display_layout","display_order","splitter_sizes","preview_scales","advanced_expanded","active_profile","display_sync","unified_sync_view","link_brightness","output_modes","monitor_templates","sensor_theme_ids","sensor_theme_fps","sensor_theme_overlay_opacity")}
+            "resume_playback","hardware_decode","effects_enabled","theme_name","classic_layout","celestial_motion","performance_mode","sensor_interval_ms","last_media_directory","media_library","sensor_favorites","recent_sensors","sensor_theme_favorites","recent_sensor_themes","monitor_layouts","monitor_layout_library","monitor_theme_bindings","designer_geometry","window_geometry","window_maximized","sidebar_expanded","display_layout","display_order","splitter_sizes","preview_scales","advanced_expanded","active_profile","display_sync","unified_sync_view","link_brightness","output_modes","monitor_templates","sensor_theme_ids","sensor_theme_fps","sensor_theme_overlay_opacity")}
         from .themes import normalize_theme_name
         known["theme_name"]=normalize_theme_name(known["theme_name"])
+        known["classic_layout"]=bool(known["classic_layout"]) if isinstance(known["classic_layout"],bool) else False
         if known["celestial_motion"] not in {"","Full Cinematic","Balanced","Reduced Motion","Off"}:known["celestial_motion"]=""
         if known["display_layout"] not in {"side_by_side","stacked"}:known["display_layout"]="stacked"
         if not isinstance(known["display_order"],list) or not all(isinstance(item,str) for item in known["display_order"]):known["display_order"]=[]

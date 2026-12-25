@@ -21,7 +21,7 @@ from .. import fps_profiles
 from ..devices.catalog import catalog_models
 from ..devices.registry import DEVICES
 from ..supported_displays import catalog_live_states, filter_catalog_states, match_catalog_model
-from .kit import ACCENT_HI, BORDER, FAINT, GOOD, MUTED, WARN, IconTile, ResizeWatcher, button, label, panel, px, section_header
+from .kit import tint, tc, ACCENT_HI, BORDER, FAINT, GOOD, MUTED, WARN, IconTile, ResizeWatcher, button, label, panel, px, section_header
 from .pages import CelestialPage, _empty
 
 QUALITIES = ("Quality", "Balanced", "Performance", "Extreme FPS")
@@ -121,23 +121,23 @@ class ScreenArt(QWidget):
         painter = QPainter(self); painter.setRenderHint(QPainter.Antialiasing); painter.setRenderHint(QPainter.SmoothPixmapTransform)
         screen = self.screen_rect(); radius = px(8)
         if self.connected:   # soft glow behind a live panel
-            glow = QRadialGradient(screen.center(), max(screen.width(), screen.height()) * .62); glow.setColorAt(0, QColor(168, 85, 247, 95 if self.selected else 60)); glow.setColorAt(1, QColor(168, 85, 247, 0))
+            glow = QRadialGradient(screen.center(), max(screen.width(), screen.height()) * .62); glow.setColorAt(0, tc(168, 85, 247, 95 if self.selected else 60)); glow.setColorAt(1, tc(168, 85, 247, 0))
             painter.fillRect(self.rect(), glow)
-        bezel = screen.adjusted(-px(5), -px(5), px(5), px(5)); painter.setPen(QPen(QColor(ACCENT_HI if self.selected else BORDER), 1.2)); painter.setBrush(QColor("#0a0616")); painter.drawRoundedRect(bezel, radius + px(3), radius + px(3))
+        bezel = screen.adjusted(-px(5), -px(5), px(5), px(5)); painter.setPen(QPen(QColor(ACCENT_HI if self.selected else BORDER), 1.2)); painter.setBrush(QColor(tint("#0a0616"))); painter.drawRoundedRect(bezel, radius + px(3), radius + px(3))
         clip = QPainterPath(); clip.addRoundedRect(screen, radius, radius); painter.setClipPath(clip)
         if self.frame is not None and not self.frame.isNull():
             painter.drawPixmap(screen.toRect(), self.frame)
         else:
             glass = QLinearGradient(screen.topLeft(), screen.bottomRight())
-            glass.setColorAt(0, QColor("#2e1065" if self.connected else "#1a1230")); glass.setColorAt(.55, QColor("#4c1d95" if self.connected else "#201634")); glass.setColorAt(1, QColor("#130a2a"))
-            painter.fillRect(screen, glass); painter.setPen(QPen(QColor(255, 255, 255, 18), 1))
+            glass.setColorAt(0, QColor(tint("#2e1065" if self.connected else "#1a1230"))); glass.setColorAt(.55, QColor(tint("#4c1d95" if self.connected else "#201634"))); glass.setColorAt(1, QColor(tint("#130a2a")))
+            painter.fillRect(screen, glass); painter.setPen(QPen(tc(255, 255, 255, 18), 1))
             step = max(px(18), screen.height() / 5)
             y = screen.top() + step
             while y < screen.bottom(): painter.drawLine(QLineF(screen.left(), y, screen.right(), y)); y += step
-            painter.setPen(QColor(255, 255, 255, 170 if self.connected else 90)); font = painter.font(); font.setPixelSize(px(15)); font.setWeight(QFont.DemiBold); painter.setFont(font)
+            painter.setPen(tc(255, 255, 255, 170 if self.connected else 90)); font = painter.font(); font.setPixelSize(px(15)); font.setWeight(QFont.DemiBold); painter.setFont(font)
             painter.drawText(screen, Qt.AlignCenter, f"{self.resolution[0]} × {self.resolution[1]}")
         painter.setClipping(False)
-        sheen = QLinearGradient(screen.topLeft(), screen.bottomLeft()); sheen.setColorAt(0, QColor(255, 255, 255, 26)); sheen.setColorAt(.4, QColor(255, 255, 255, 0))
+        sheen = QLinearGradient(screen.topLeft(), screen.bottomLeft()); sheen.setColorAt(0, tc(255, 255, 255, 26)); sheen.setColorAt(.4, tc(255, 255, 255, 0))
         painter.setPen(Qt.NoPen); painter.setBrush(sheen); painter.drawRoundedRect(screen, radius, radius)
         stand = QRectF(screen.center().x() - px(28), bezel.bottom() + px(6), px(56), px(4)); painter.setBrush(QColor(BORDER)); painter.drawRoundedRect(stand, px(2), px(2)); painter.end()
 

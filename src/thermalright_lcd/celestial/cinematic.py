@@ -23,7 +23,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTransform
 from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
 
-from .kit import BannerArt, px, section_header
+from .kit import tc, BannerArt, px, section_header
 from .motion import MOTION
 
 ART_BAND = 190      # reference px: band height the banner artwork is scaled from (same as the shell banner)
@@ -53,10 +53,10 @@ class DepthLayer(QWidget):
             side = max(2, int(r * 2 + 2)); sprite = QPixmap(round(side * ratio), round(side * ratio)); sprite.setDevicePixelRatio(ratio); sprite.fill(Qt.transparent)
             p = QPainter(sprite); p.setRenderHint(QPainter.Antialiasing); p.translate(side / 2, side / 2); p.setPen(Qt.NoPen)
             if petal:
-                g = QLinearGradient(-r, 0, r, 0); g.setColorAt(0, QColor(233, 213, 255, alpha)); g.setColorAt(1, QColor(192, 132, 252, int(alpha * .55)))
+                g = QLinearGradient(-r, 0, r, 0); g.setColorAt(0, tc(233, 213, 255, alpha)); g.setColorAt(1, tc(192, 132, 252, int(alpha * .55)))
                 path = QPainterPath(); path.moveTo(-r, 0); path.quadTo(0, -r * .62, r, 0); path.quadTo(0, r * .62, -r, 0); p.setBrush(g); p.drawPath(path)
             else:
-                glow = QRadialGradient(QPointF(0, 0), r); glow.setColorAt(0, QColor(243, 232, 255, alpha)); glow.setColorAt(1, QColor(243, 232, 255, 0)); p.setBrush(glow); p.drawEllipse(QPointF(0, 0), r, r)
+                glow = QRadialGradient(QPointF(0, 0), r); glow.setColorAt(0, tc(243, 232, 255, alpha)); glow.setColorAt(1, tc(243, 232, 255, 0)); p.setBrush(glow); p.drawEllipse(QPointF(0, 0), r, r)
             p.end(); cache[key] = sprite
         return sprite
 
@@ -67,7 +67,7 @@ class DepthLayer(QWidget):
             radius = px(16); canvas = QPixmap(round((width + grow * 2) * ratio), round((height + grow * 2) * ratio)); canvas.setDevicePixelRatio(ratio); canvas.fill(Qt.transparent)
             p = QPainter(canvas); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen); rect = QRectF(grow, grow * .4, width, height)
             for g, alpha in ((px(18), 10), (px(10), 18), (px(4), 30)):
-                p.setBrush(QColor(3, 0, 12, alpha)); p.drawRoundedRect(rect.adjusted(-g, -g * .4, g, g * 1.3), radius + g, radius + g)
+                p.setBrush(tc(3, 0, 12, alpha)); p.drawRoundedRect(rect.adjusted(-g, -g * .4, g, g * 1.3), radius + g, radius + g)
             p.end(); cache[key] = canvas
         return cache[key], grow
 
@@ -76,7 +76,7 @@ class DepthLayer(QWidget):
         if getattr(self, "_nebula_key", None) != key:
             ratio = self.devicePixelRatioF(); height = max(1, int(art_h * 3.6)); canvas = QPixmap(max(1, round(w * ratio)), max(1, round(height * ratio))); canvas.setDevicePixelRatio(ratio); canvas.fill(Qt.transparent)
             painter = QPainter(canvas); painter.setRenderHint(QPainter.Antialiasing)
-            for fx, fy, radius, color in ((.2, 1.15, .55, QColor(109, 40, 217, 46)), (.82, 1.9, .5, QColor(168, 85, 247, 34)), (.45, 2.8, .6, QColor(76, 29, 149, 40))):
+            for fx, fy, radius, color in ((.2, 1.15, .55, tc(109, 40, 217, 46)), (.82, 1.9, .5, tc(168, 85, 247, 34)), (.45, 2.8, .6, tc(76, 29, 149, 40))):
                 glow = QRadialGradient(w * fx, art_h * fy, w * radius); glow.setColorAt(0, color); glow.setColorAt(1, QColor(color.red(), color.green(), color.blue(), 0)); painter.fillRect(QRectF(0, 0, w, height), glow)
             painter.end(); self._nebula_key = key; self._nebula_pixmap = canvas
         return self._nebula_pixmap
@@ -92,7 +92,7 @@ class DepthLayer(QWidget):
             ratio = nebula.devicePixelRatio(); painter.drawPixmap(QRectF(0, max(0.0, top), w, visible), nebula, QRectF(0, source_top * ratio, w * ratio, visible * ratio))
         # the artwork dims slightly as the glass panels pass over it
         if MOTION.depth and art.bottom() > 0:
-            progress = max(0.0, min(1.0, scroll / max(1, art.height()))); painter.fillRect(art.intersected(self.rect()), QColor(8, 4, 20, int(120 * progress)))
+            progress = max(0.0, min(1.0, scroll / max(1, art.height()))); painter.fillRect(art.intersected(self.rect()), tc(8, 4, 20, int(120 * progress)))
         # petals and light motes: pre-rendered sprites, only positioned per frame (Python paint work holds the GIL that
         # the LCD sender threads need, so per-frame path/gradient construction is avoided)
         self._seed()
@@ -153,10 +153,10 @@ class GlassFrame(QFrame):
     def _decorate(self, painter, rect, radius):
         """Tint, top sheen and gradient border: everything that sits ABOVE the frosted artwork and does not move."""
         tint = 168 if MOTION.depth else 205   # more opaque without depth motion: maximum readability
-        painter.setPen(Qt.NoPen); painter.setBrush(QColor(24, 13, 48, tint)); painter.drawRoundedRect(rect, radius, radius)
-        sheen = QLinearGradient(0, 0, 0, rect.height() * .45); sheen.setColorAt(0, QColor(255, 255, 255, int(20 + 14 * self._glow))); sheen.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.setPen(Qt.NoPen); painter.setBrush(tc(24, 13, 48, tint)); painter.drawRoundedRect(rect, radius, radius)
+        sheen = QLinearGradient(0, 0, 0, rect.height() * .45); sheen.setColorAt(0, tc(255, 255, 255, int(20 + 14 * self._glow))); sheen.setColorAt(1, tc(255, 255, 255, 0))
         painter.setBrush(sheen); painter.drawRoundedRect(QRectF(rect.left(), rect.top(), rect.width(), rect.height() * .45), radius, radius)
-        border = QLinearGradient(0, 0, rect.width(), rect.height()); border.setColorAt(0, QColor(216, 180, 254, int(120 + 80 * self._glow))); border.setColorAt(.5, QColor(139, 92, 246, int(70 + 60 * self._glow))); border.setColorAt(1, QColor(88, 28, 135, 90))
+        border = QLinearGradient(0, 0, rect.width(), rect.height()); border.setColorAt(0, tc(216, 180, 254, int(120 + 80 * self._glow))); border.setColorAt(.5, tc(139, 92, 246, int(70 + 60 * self._glow))); border.setColorAt(1, tc(88, 28, 135, 90))
         painter.setPen(QPen(border, 1.0)); painter.setBrush(Qt.NoBrush); painter.drawRoundedRect(rect, radius, radius)
 
     def _overlay(self, rect, radius):
@@ -172,7 +172,7 @@ class GlassFrame(QFrame):
 
     def paintEvent(self, _event):
         painter = QPainter(self); painter.setRenderHint(QPainter.Antialiasing); radius = px(16); rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-        painter.setPen(Qt.NoPen); painter.setBrush(QColor(11, 7, 25, 255)); painter.drawRoundedRect(rect, radius, radius)
+        painter.setPen(Qt.NoPen); painter.setBrush(tc(11, 7, 25, 255)); painter.drawRoundedRect(rect, radius, radius)
         blurred = self.scene.blurred()
         if blurred is not None:   # frosted artwork: the cached blur as a brush texture, positioned like the artwork layer
             origin = self.scene.art.pos() - self.mapTo(self.scene.page, QPoint(0, 0)); art_rect = QRectF(origin, blurred.deviceIndependentSize()) & rect

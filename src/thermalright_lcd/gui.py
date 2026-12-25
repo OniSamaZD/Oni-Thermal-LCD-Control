@@ -1565,17 +1565,27 @@ class MainWindow(QMainWindow):
         if hasattr(self,"sensor_theme_editor"):self.sensor_theme_editor.apply_application_theme(name)
         self._sync_celestial_shell()
     def _sync_celestial_shell(self):
-        """ONI Celestial replaces the window shell (navigation rail + Display Studio); other themes keep the approved shell.
-        Only widgets change: LCD sessions, decoders and overlays keep running across the switch."""
+        """The modern shell (navigation rail + Display Studio) is used for every colour theme; each theme only recolours it.
+        "Classic layout" in Settings keeps the older sidebar shell. Only widgets change: LCD sessions, decoders and
+        overlays keep running across the switch."""
         if not hasattr(self,"pages") or not hasattr(self,"sensor_theme_editor"):return
-        from .themes import CELESTIAL_THEME
-        wanted=normalize_theme_name(self.settings.theme_name)==CELESTIAL_THEME;controller=getattr(self,"celestial_controller",None)
+        wanted=not getattr(self.settings,"classic_layout",False);controller=getattr(self,"celestial_controller",None)
+        from .celestial import kit
+        recoloured=kit.set_color_theme(normalize_theme_name(self.settings.theme_name))
         if wanted and controller is None:
             from .celestial import CelestialController
             controller=self.celestial_controller=CelestialController(self)
         if controller is None:return
-        if wanted:controller.activate()
+        tip=getattr(self,"layout_tip",None)
+        if tip is not None:tip.setStyleSheet(kit.layout_tip_css() if wanted else "")
+        if wanted:
+            if controller.active and recoloured:controller.reload()
+            else:controller.activate()
         else:controller.deactivate()
+    def set_classic_layout(self, enabled, *, persist=False):
+        self.settings.classic_layout=bool(enabled)
+        if persist:self.store.save(self.settings)
+        self._sync_celestial_shell()
     def set_theme(self, name, *, persist=False):
         self.settings.theme_name=normalize_theme_name(name);self._apply_ui_appearance()
         if hasattr(self,"settings_page") and self.settings_page.theme.currentText()!=self.settings.theme_name:
@@ -2485,6 +2495,9 @@ class MainWindow(QMainWindow):
             timer.start(0)
         if not hasattr(self,"layout_tip"):
             self.layout_tip=QFrame(self);self.layout_tip.setObjectName("layoutRecommendation");row=QHBoxLayout(self.layout_tip);row.setContentsMargins(12,7,8,7);row.setSpacing(8);message=QLabel("For the best editing experience and access to all controls, use Oni maximized or fullscreen.");message.setWordWrap(True);dismiss=QToolButton();dismiss.setText("×");dismiss.clicked.connect(self._dismiss_layout_tip);row.addWidget(message,1);row.addWidget(dismiss)
+            if not getattr(self.settings,"classic_layout",False):
+                from .celestial.kit import layout_tip_css
+                self.layout_tip.setStyleSheet(layout_tip_css())
         self.layout_tip.setFixedWidth(min(620,max(360,self.width()-40)));show=self.width()<1450 or self.height()<820
         if show and not getattr(self,"_layout_tip_dismissed",False):self.layout_tip.adjustSize();self.layout_tip.move(max(10,self.width()-self.layout_tip.width()-18),14);self.layout_tip.raise_();self.layout_tip.show()
         else:self.layout_tip.hide()
@@ -3341,9 +3354,13 @@ def main():
     app=QApplication(sys.argv);app.setQuitOnLastWindowClosed(False);initial=SettingsStore(Path(os.environ.get("LOCALAPPDATA",Path.home()))/"OniThermalLcd"/"settings.json").load();apply_interaction_effects(app,application_stylesheet(),initial.effects_enabled,initial.theme_name);app.setApplicationName("Oni Thermal LCD Control");app.setApplicationVersion(__version__);app.setOrganizationName("Oni Thermal LCD contributors");app.setWindowIcon(QIcon(str(bundled_path("assets/oni-thermal-lcd.ico"))))
     instance=SingleInstance(os.environ.get("ONI_LCD_INSTANCE_NAME","OniThermalLcdControl-v1"),parent=app)
     if not instance.acquire_or_notify():return 0
+    # Windows startup (--start-minimized / --start-to-tray) must be silent: no splash and no main window, not even for a
+    # moment. Showing the window and hiding it on the first event-loop turn flashed a blank white window on the primary
+    # monitor at every boot.
+    hidden_launch="--start-minimized" in sys.argv or "--start-to-tray" in sys.argv
     splash=OniSplash(bundled_path("assets/oni-thermal-lcd-icon.png"))
     if initial.remember_window_position and len(initial.window_geometry)==4:splash.preferred_screen=app.screenAt(QRect(*initial.window_geometry).center())   # splash opens where the main window will (None: primary)
-    splash.show();app.processEvents()
+    if not hidden_launch:splash.show();app.processEvents()
     splash_capture=os.environ.get("ONI_LCD_SPLASH_SCREENSHOT")
     if splash_capture:
         splash_target=Path(splash_capture);splash_target.parent.mkdir(parents=True,exist_ok=True);splash.grab().save(str(splash_target),"PNG")
@@ -3355,8 +3372,10 @@ def main():
         import traceback
         traceback.print_exc()
         return 1
-    w.show();app.processEvents()
-    if "--start-minimized" not in sys.argv and "--start-to-tray" not in sys.argv:w._ensure_window_on_screen();w.show();w.raise_();w.activateWindow()
+    if hidden_launch:
+        w.winId();w._apply_window_visibility()   # native handle without showing; cards and pages start in their hidden state
+    else:
+        w.show();app.processEvents();w._ensure_window_on_screen();w.show();w.raise_();w.activateWindow()
     splash.finish(w)
     instance.activationRequested.connect(w.restore_window);app.aboutToQuit.connect(w.shutdown)
     from .telemetry import start_if_requested
@@ -3441,8 +3460,8 @@ def main():
     # The saved preference controls how the Windows startup shortcut is built;
     # it must not hide an ordinary manual launch. Only the explicit arguments
     # emitted by startup_command() request a hidden/tray launch.
-    if "--start-minimized" in sys.argv or "--start-to-tray" in sys.argv:
-        QTimer.singleShot(0,w.hide)
+    if hidden_launch:
+        QTimer.singleShot(0,w.hide)   # no-op for the never-shown window; kept so a show during start-up still ends hidden
     if os.environ.get("ONI_LCD_GUI_SMOKE_TEST")=="1":
         hold_ms=max(750,int(os.environ.get("ONI_LCD_GUI_SMOKE_HOLD_MS","750")))
         QTimer.singleShot(hold_ms,w.exit_application)

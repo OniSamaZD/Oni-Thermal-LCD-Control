@@ -146,6 +146,23 @@ QWidget#studio2Page QScrollArea > QWidget > QWidget { background: transparent; }
 QSplitter::handle { background: transparent; }
 """
 
+# Sensor Studio 2 follows the modern ONI palette: the navy draft colours above map onto the shell's colours, which
+# are then turned to the active colour theme (see celestial.kit.set_color_theme).
+_PALETTE_MAP = {"#0d0f1c": "#0b0719", "#151829": "#130c26", "#262a44": "#2a1a4f", "#1d2138": "#1a1033", "#8d8fb3": "#a99cd3",
+                "#1f2340": "#1f1340", "#2e3356": "#3a2468", "#283058": "#2c1a58", "#1b1f36": "#180f30", "#d9d7ef": "#ddd3fb",
+                "#222747": "#24164a", "#11142a": "#0f0a22", "#1a1e35": "#160e2e", "#c9c7e0": "#d0c6ec", "#e8e6f5": "#ece6ff",
+                "#5a6085": "#5d4a8a"}
+
+
+def themed_css(css: str) -> str:
+    for old, new in _PALETTE_MAP.items(): css = css.replace(old, new)
+    try:
+        from ..celestial.kit import tint_css
+        return tint_css(css)
+    except Exception:
+        return css
+
+
 CHOICES = {"animation": ANIMATIONS, "align": ALIGN, "fit": FITS, "mask": MASKS, "shape": SHAPES, "kind": KINDS}
 
 
@@ -157,7 +174,7 @@ class ColorButton(QPushButton):
 
     def _paint(self) -> None:
         c = QColor(self.value[:7]); text = "#000000" if c.lightness() > 140 else "#ffffff"
-        self.setText(self.value); self.setStyleSheet(f"background:{self.value[:7]};color:{text};border:1px solid #5a6085;border-radius:4px;")
+        self.setText(self.value); self.setStyleSheet(f"background:{self.value[:7]};color:{text};border:1px solid {themed_css('#5a6085')};border-radius:4px;")
 
     def pick(self) -> None:
         start = QColor(self.value[:7]); start.setAlpha(int(self.value[7:9], 16) if len(self.value) == 9 else 255)
@@ -314,7 +331,7 @@ class Studio2EditorPage(QWidget):
 
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(themed_css(STYLE))
         root = QVBoxLayout(self); root.setContentsMargins(12, 10, 12, 10); root.setSpacing(10)
 
         # ---- top bar: theme name · open · new · save · more ······ undo / redo

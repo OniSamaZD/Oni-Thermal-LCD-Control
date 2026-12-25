@@ -971,7 +971,10 @@ class OniSettingsPage(QWidget):
         from .themes import THEME_NAMES
         self.theme = QComboBox(); self.theme.addItems(THEME_NAMES); self.theme.setCurrentText(owner.settings.theme_name); self.theme.currentTextChanged.connect(lambda name: owner.set_theme(name, persist=True))
         self.effects = QComboBox(); self.effects.addItem("On", True); self.effects.addItem("Off", False); self.effects.setCurrentIndex(0 if owner.settings.effects_enabled else 1); self.effects.currentIndexChanged.connect(lambda: owner.set_effects_enabled(bool(self.effects.currentData()), persist=True))
-        for label_text, control in (("THEME", self.theme), ("EFFECTS", self.effects), ("CLOSE BUTTON BEHAVIOR", self.close_behavior), ("DEFAULT OUTPUT FPS", self.default_fps), ("DEFAULT MEDIA FIT", self.default_mode)):
+        self.layout_style = QComboBox(); self.layout_style.addItem("Modern", False); self.layout_style.addItem("Classic", True); self.layout_style.setCurrentIndex(1 if getattr(owner.settings, "classic_layout", False) else 0)
+        self.layout_style.setToolTip("Modern is the current ONI layout for every theme. Classic keeps the older sidebar layout.")
+        self.layout_style.currentIndexChanged.connect(lambda _i: QTimer.singleShot(0, lambda: owner.set_classic_layout(bool(self.layout_style.currentData()), persist=True)))
+        for label_text, control in (("THEME", self.theme), ("LAYOUT", self.layout_style), ("EFFECTS", self.effects), ("CLOSE BUTTON BEHAVIOR", self.close_behavior), ("DEFAULT OUTPUT FPS", self.default_fps), ("DEFAULT MEDIA FIT", self.default_mode)):
             label = QLabel(label_text); label.setObjectName("fieldLabel"); advanced.addWidget(label); advanced.addWidget(control)
         advanced.addStretch(); grid.addWidget(advanced_card, 1, 1); outer.addLayout(grid); outer.addStretch()
 
