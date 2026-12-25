@@ -87,7 +87,7 @@ fn interface_string_property(path: &str, key: &DEVPROPKEY) -> Option<String> {
         if CM_Get_Device_Interface_PropertyW(p.as_ptr(), key, &mut ty, buf.as_mut_ptr(), &mut size, 0) != CR_SUCCESS {
             return None;
         }
-        let w: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let w: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
         Some(String::from_utf16_lossy(&w))
     }
 }
@@ -106,7 +106,7 @@ fn devnode_property(devinst: u32, key: &DEVPROPKEY) -> Option<(DEVPROPTYPE, Vec<
 }
 
 fn utf16_bytes(buf: &[u8]) -> String {
-    let w: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let w: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&w)
 }
 
@@ -189,13 +189,13 @@ pub fn discover(spec: &DeviceSpec) -> Result<Discovered, UsbError> {
                 if !path.to_lowercase().contains(interface_tag) {
                     continue;
                 }
-                if let Some(c) = hid_caps(&path) {
-                    if (c.vid, c.pid) == (spec.id.vid, spec.id.pid) {
-                        if (c.input, c.output) != (input_report_bytes, output_report_bytes) {
-                            return Err(UsbError::Safety("HID report capability mismatch".into()));
-                        }
-                        found.push(path);
+                if let Some(c) = hid_caps(&path)
+                    && (c.vid, c.pid) == (spec.id.vid, spec.id.pid)
+                {
+                    if (c.input, c.output) != (input_report_bytes, output_report_bytes) {
+                        return Err(UsbError::Safety("HID report capability mismatch".into()));
                     }
+                    found.push(path);
                 }
             }
             if found.len() != 1 {
@@ -232,23 +232,58 @@ pub fn thermalright_conflicts() -> Vec<String> {
     out
 }
 
-/// Owned overlapped I/O: one manual-reset event, one transfer in flight at a time.
-struct Overlapped { event: HANDLE }
+/// Owned overlapped I/O: one manual-reset event, one heap OVERLAPPED, one transfer in flight at a time.
+///
+/// The OVERLAPPED and the data buffer must stay valid until the kernel completes the request. After a
+/// timeout the request is cancelled and its completion awaited; if it still has not completed (a stuck
+/// driver), the OVERLAPPED, the buffer and the event are deliberately leaked (a few KB, bounded by the
+/// session closing the link) instead of being freed under an in-flight transfer.
+struct Overlapped {
+    event: HANDLE,
+    ov: Box<OVERLAPPED>,
+    leaked_transfers: u32,
+}
+
+/// Wait used after CancelIoEx for the cancelled request to complete (Python waited 1000 ms).
+const CANCEL_COMPLETION_MS: u32 = 1000;
+/// WinUSB enforces the pipe's PIPE_TRANSFER_TIMEOUT itself and completes the request with
+/// ERROR_SEM_TIMEOUT. Waiting a little longer than that lets the driver finish the request instead of
+/// racing it with CancelIoEx (the 1 ms "pending input" probe otherwise hit the cancel path every frame,
+/// costing up to a timer tick of ~15 ms). The cancel path stays as the backstop.
+const WINUSB_WAIT_GRACE_MS: u32 = 250;
 
 impl Overlapped {
     fn new() -> Result<Self, UsbError> {
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if event.is_null() { Err(classify(last_error(), "CreateEvent")) } else { Ok(Self { event }) }
+        if event.is_null() {
+            Err(classify(last_error(), "CreateEvent"))
+        } else {
+            Ok(Self { event, ov: Box::new(unsafe { std::mem::zeroed() }), leaked_transfers: 0 })
+        }
     }
-    /// Start with `submit`, wait up to `timeout_ms`, cancel on timeout, then fetch the result with `finish`.
-    fn run(&self, op: &str, file: HANDLE, timeout_ms: u32, submit: impl FnOnce(*mut OVERLAPPED) -> bool, finish: impl FnOnce(*const OVERLAPPED, &mut u32) -> bool) -> Result<u32, UsbError> {
+
+    /// Submit a transfer on `buf[..len]`, wait up to `timeout_ms`, cancel on timeout, then fetch the result.
+    /// `submit(buffer, overlapped)` starts the request; `finish(overlapped, &mut n)` reads its result.
+    fn run(
+        &mut self,
+        op: &str,
+        file: HANDLE,
+        timeout_ms: u32,
+        buf: &mut Vec<u8>,
+        submit: impl FnOnce(*mut u8, *mut OVERLAPPED) -> bool,
+        finish: impl FnOnce(*const OVERLAPPED, &mut u32) -> bool,
+    ) -> Result<u32, UsbError> {
+        if self.event.is_null() {
+            return Err(UsbError::Disconnected(format!("{op}: no I/O event")));
+        }
         unsafe {
             if ResetEvent(self.event) == 0 {
                 return Err(classify(last_error(), "ResetEvent"));
             }
-            let mut ov: OVERLAPPED = std::mem::zeroed();
-            ov.hEvent = self.event;
-            if !submit(&mut ov) {
+            *self.ov = std::mem::zeroed();
+            self.ov.hEvent = self.event;
+            let ov: *mut OVERLAPPED = &mut *self.ov;
+            if !submit(buf.as_mut_ptr(), ov) {
                 let code = last_error();
                 if code != ERROR_IO_PENDING_ {
                     return Err(classify(code, op));
@@ -256,24 +291,47 @@ impl Overlapped {
             }
             let wait = WaitForSingleObject(self.event, timeout_ms);
             if wait == WAIT_TIMEOUT {
-                CancelIoEx(file, &ov);
-                WaitForSingleObject(self.event, 1000);
+                CancelIoEx(file, ov);
+                if WaitForSingleObject(self.event, CANCEL_COMPLETION_MS) != WAIT_OBJECT_0 {
+                    self.abandon(buf);
+                    return Err(UsbError::Disconnected(format!("{op}: cancelled transfer did not finish")));
+                }
                 return Err(UsbError::Timeout(op.into()));
             }
             if wait != WAIT_OBJECT_0 {
+                // the request may still be in flight: never reuse its memory
+                CancelIoEx(file, ov);
+                if WaitForSingleObject(self.event, CANCEL_COMPLETION_MS) != WAIT_OBJECT_0 {
+                    self.abandon(buf);
+                }
                 return Err(UsbError::Transport(format!("{op} wait failed: {wait}")));
             }
             let mut n = 0u32;
-            if !finish(&ov, &mut n) {
+            if !finish(ov, &mut n) {
                 return Err(classify(last_error(), op));
             }
             Ok(n)
         }
     }
+
+    /// Give the in-flight request its memory for good and start over with fresh objects.
+    fn abandon(&mut self, buf: &mut Vec<u8>) {
+        std::mem::forget(std::mem::take(buf));
+        let fresh: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
+        Box::leak(std::mem::replace(&mut self.ov, fresh));
+        // the late completion would still signal the old event: never wait on it again
+        self.event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        self.leaked_transfers += 1;
+    }
 }
 
 impl Drop for Overlapped {
-    fn drop(&mut self) { unsafe { CloseHandle(self.event); } }
+    fn drop(&mut self) {
+        // events abandoned with a stuck transfer stay open on purpose; only the current one is closed
+        if !self.event.is_null() {
+            unsafe { CloseHandle(self.event); }
+        }
+    }
 }
 
 /// PID 5408: WinUSB bulk OUT 0x09 / IN 0x81 on interface 0.
@@ -285,8 +343,11 @@ pub struct WinUsbLink {
     io: Overlapped,
     generation: String,
     timeout_set: [u32; 2],
+    write_buf: Vec<u8>,
+    read_buf: Vec<u8>,
 }
 
+// SAFETY: the handles are owned by this value and only used through &mut self.
 unsafe impl Send for WinUsbLink {}
 
 impl WinUsbLink {
@@ -297,14 +358,20 @@ impl WinUsbLink {
             if file == INVALID_HANDLE_VALUE {
                 return Err(classify(last_error(), "CreateFile"));
             }
-            let io = match Overlapped::new() { Ok(io) => io, Err(e) => { CloseHandle(file); return Err(e) } };
+            let io = match Overlapped::new() {
+                Ok(io) => io,
+                Err(e) => {
+                    CloseHandle(file);
+                    return Err(e);
+                }
+            };
             let mut usb: WINUSB_INTERFACE_HANDLE = null_mut();
             if WinUsb_Initialize(file, &mut usb) == 0 {
                 let e = classify(last_error(), "WinUsb_Initialize");
                 CloseHandle(file);
                 return Err(e);
             }
-            let mut link = Self { file, usb, out_ep, in_ep, io, generation: d.generation(), timeout_set: [u32::MAX; 2] };
+            let mut link = Self { file, usb, out_ep, in_ep, io, generation: d.generation(), timeout_set: [u32::MAX; 2], write_buf: Vec::with_capacity(4096), read_buf: Vec::with_capacity(512) };
             for ep in [out_ep, in_ep] {
                 link.check_pipe(ep)?;
                 link.set_timeout(ep, timeout_ms)?;
@@ -322,8 +389,11 @@ impl WinUsbLink {
             for i in 0..32u8 {
                 let mut info: WINUSB_PIPE_INFORMATION = std::mem::zeroed();
                 if WinUsb_QueryPipe(self.usb, 0, i, &mut info) == 0 {
-                    if last_error() == 259 { break; }
-                    return Err(classify(last_error(), "WinUsb_QueryPipe"));
+                    let code = last_error();
+                    if code == 259 {
+                        break;
+                    }
+                    return Err(classify(code, "WinUsb_QueryPipe"));
                 }
                 if info.PipeId == ep {
                     if info.PipeType != UsbdPipeTypeBulk || info.MaximumPacketSize == 0 {
@@ -350,31 +420,62 @@ impl WinUsbLink {
 
     fn read_raw(&mut self, len: usize, timeout_ms: u32) -> Result<Vec<u8>, UsbError> {
         self.set_timeout(self.in_ep, timeout_ms)?;
-        let mut buf = vec![0u8; len];
-        let (usb, ep, ptr) = (self.usb, self.in_ep, buf.as_mut_ptr());
-        let n = self.io.run("WinUSB read", self.file, timeout_ms.max(1), |ov| unsafe { WinUsb_ReadPipe(usb, ep, ptr, len as u32, null_mut(), ov) != 0 }, |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 })?;
-        buf.truncate(n as usize);
-        Ok(buf)
+        self.read_buf.clear();
+        self.read_buf.resize(len, 0);
+        let (usb, ep) = (self.usb, self.in_ep);
+        let n = self.io.run(
+            "WinUSB read",
+            self.file,
+            timeout_ms.max(1) + WINUSB_WAIT_GRACE_MS,
+            &mut self.read_buf,
+            |ptr, ov| unsafe { WinUsb_ReadPipe(usb, ep, ptr, len as u32, null_mut(), ov) != 0 },
+            |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 },
+        )?;
+        Ok(self.read_buf[..(n as usize).min(len)].to_vec())
     }
 }
 
 impl Link for WinUsbLink {
     fn write(&mut self, payload: &[u8], timeout_ms: u32) -> Result<usize, UsbError> {
         self.set_timeout(self.out_ep, timeout_ms)?;
-        let (usb, ep) = (self.usb, self.out_ep);
-        let n = self.io.run("WinUSB write", self.file, timeout_ms, |ov| unsafe { WinUsb_WritePipe(usb, ep, payload.as_ptr(), payload.len() as u32, null_mut(), ov) != 0 }, |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 })?;
+        // the kernel reads from an owned buffer, so a stuck transfer can never see freed frame memory
+        self.write_buf.clear();
+        self.write_buf.extend_from_slice(payload);
+        let (usb, ep, len) = (self.usb, self.out_ep, payload.len() as u32);
+        let n = self.io.run(
+            "WinUSB write",
+            self.file,
+            timeout_ms + WINUSB_WAIT_GRACE_MS,
+            &mut self.write_buf,
+            |ptr, ov| unsafe { WinUsb_WritePipe(usb, ep, ptr, len, null_mut(), ov) != 0 },
+            |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 },
+        )?;
         Ok(n as usize)
     }
     fn read(&mut self, len: usize, timeout_ms: u32) -> Result<Vec<u8>, UsbError> {
         let data = self.read_raw(len, timeout_ms)?;
         if data.len() != len { Err(UsbError::Transport("short read".into())) } else { Ok(data) }
     }
-    fn pending_input(&mut self) -> bool { matches!(self.read_raw(512, 1), Ok(d) if !d.is_empty()) }
+    /// 1 ms read on the response pipe: data means an unexpected response; a timeout means none; any
+    /// other error propagates (like `RealUsbTransport.pending_input`).
+    fn pending_input(&mut self) -> Result<bool, UsbError> {
+        match self.read_raw(512, 1) {
+            Ok(d) => Ok(!d.is_empty()),
+            Err(UsbError::Timeout(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
     fn generation(&self) -> &str { &self.generation }
     fn close(&mut self) {
         unsafe {
-            if !self.usb.is_null() { WinUsb_Free(self.usb); self.usb = null_mut(); }
-            if self.file != INVALID_HANDLE_VALUE && !self.file.is_null() { CloseHandle(self.file); self.file = INVALID_HANDLE_VALUE; }
+            if !self.usb.is_null() {
+                WinUsb_Free(self.usb);
+                self.usb = null_mut();
+            }
+            if self.file != INVALID_HANDLE_VALUE && !self.file.is_null() {
+                CloseHandle(self.file);
+                self.file = INVALID_HANDLE_VALUE;
+            }
         }
     }
 }
@@ -389,8 +490,10 @@ pub struct HidLink {
     io: Overlapped,
     generation: String,
     report: Vec<u8>,
+    read_buf: Vec<u8>,
 }
 
+// SAFETY: the handle is owned by this value and only used through &mut self.
 unsafe impl Send for HidLink {}
 
 impl HidLink {
@@ -400,8 +503,14 @@ impl HidLink {
         if file == INVALID_HANDLE_VALUE {
             return Err(UsbError::Transport(format!("HID CreateFile failed: {}", last_error())));
         }
-        let io = match Overlapped::new() { Ok(io) => io, Err(e) => { unsafe { CloseHandle(file) }; return Err(e) } };
-        Ok(Self { file, io, generation: d.generation(), report: vec![0u8; 513] })
+        let io = match Overlapped::new() {
+            Ok(io) => io,
+            Err(e) => {
+                unsafe { CloseHandle(file) };
+                return Err(e);
+            }
+        };
+        Ok(Self { file, io, generation: d.generation(), report: Vec::with_capacity(513), read_buf: Vec::with_capacity(37) })
     }
 }
 
@@ -410,23 +519,38 @@ impl Link for HidLink {
         if payload.len() != 512 {
             return Err(UsbError::Safety("PID 5302 requires exact 512-byte reports".into()));
         }
-        self.report[0] = 0;
-        self.report[1..].copy_from_slice(payload);
-        let (file, ptr) = (self.file, self.report.as_ptr());
-        let n = self.io.run("HID write", file, timeout_ms, |ov| unsafe { WriteFile(file, ptr, 513, null_mut(), ov) != 0 }, |ov, n| unsafe { GetOverlappedResult(file, ov, n, 0) != 0 })?;
+        self.report.clear();
+        self.report.push(0);
+        self.report.extend_from_slice(payload);
+        let file = self.file;
+        let n = self.io.run(
+            "HID write",
+            file,
+            timeout_ms,
+            &mut self.report,
+            |ptr, ov| unsafe { WriteFile(file, ptr, 513, null_mut(), ov) != 0 },
+            |ov, n| unsafe { GetOverlappedResult(file, ov, n, 0) != 0 },
+        )?;
         if n != 513 { Err(UsbError::Transport("short HID write".into())) } else { Ok(512) }
     }
     fn read(&mut self, len: usize, timeout_ms: u32) -> Result<Vec<u8>, UsbError> {
-        let mut buf = vec![0u8; len + 1];
-        let (file, ptr) = (self.file, buf.as_mut_ptr());
-        let n = self.io.run("HID read", file, timeout_ms, |ov| unsafe { ReadFile(file, ptr, (len + 1) as u32, null_mut(), ov) != 0 }, |ov, n| unsafe { GetOverlappedResult(file, ov, n, 0) != 0 })?;
-        if n as usize != len + 1 || buf[0] != 0 {
+        self.read_buf.clear();
+        self.read_buf.resize(len + 1, 0);
+        let file = self.file;
+        let n = self.io.run(
+            "HID read",
+            file,
+            timeout_ms,
+            &mut self.read_buf,
+            |ptr, ov| unsafe { ReadFile(file, ptr, (len + 1) as u32, null_mut(), ov) != 0 },
+            |ov, n| unsafe { GetOverlappedResult(file, ov, n, 0) != 0 },
+        )?;
+        if n as usize != len + 1 || self.read_buf.first() != Some(&0) {
             return Err(UsbError::Transport("short or malformed HID read".into()));
         }
-        buf.remove(0);
-        Ok(buf)
+        Ok(self.read_buf[1..].to_vec())
     }
-    fn pending_input(&mut self) -> bool { false }
+    fn pending_input(&mut self) -> Result<bool, UsbError> { Ok(false) }
     fn generation(&self) -> &str { &self.generation }
     fn close(&mut self) {
         unsafe {

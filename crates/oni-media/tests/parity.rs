@@ -50,3 +50,28 @@ fn report_quality_correction_matches_python_rule() {
     let (bytes, quality) = q.choose(vec![0; 5200], vec![0; 4000]);
     assert_eq!((bytes.len(), quality), (4000, 44));
 }
+
+#[test]
+fn placement_matches_python_table() {
+    let rows: serde_json::Value = serde_json::from_str(include_str!("fixtures/placement_table.json")).unwrap();
+    let close = |a: f64, b: &serde_json::Value| (a - b.as_f64().unwrap()).abs() <= 1e-9 * (1.0 + a.abs());
+    for (i, r) in rows.as_array().unwrap().iter().enumerate() {
+        let (w, h) = (r["w"].as_u64().unwrap() as u32, r["h"].as_u64().unwrap() as u32);
+        let size = (r["size"][0].as_u64().unwrap() as u32, r["size"][1].as_u64().unwrap() as u32);
+        let mode = FitMode::parse(r["mode"].as_str().unwrap());
+        let (zoom, px, py) = (r["zoom"].as_f64().unwrap(), r["pan_x"].as_i64().unwrap(), r["pan_y"].as_i64().unwrap());
+        assert_eq!(transform_active(zoom, px as i32, py as i32), r["active"].as_bool().unwrap(), "row {i} active");
+        let p = media_placement(w, h, size, mode, zoom, px as f64, py as f64);
+        let want = &r["placement"];
+        assert!(close(p.0, &want[0]) && close(p.1, &want[1]) && close(p.2, &want[2]) && close(p.3, &want[3]), "row {i} placement {p:?} vs {want}");
+        match (visible_box(w, h, size, p), &r["box"]) {
+            (None, serde_json::Value::Null) => {}
+            (Some((cb, sb)), b) if !b.is_null() => {
+                let cw: Vec<u32> = b[0].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+                assert_eq!(vec![cb.0, cb.1, cb.2, cb.3], cw, "row {i} canvas box");
+                assert!(close(sb.0, &b[1][0]) && close(sb.1, &b[1][1]) && close(sb.2, &b[1][2]) && close(sb.3, &b[1][3]), "row {i} source box {sb:?} vs {}", b[1]);
+            }
+            (ours, theirs) => panic!("row {i}: ours {ours:?} python {theirs}"),
+        }
+    }
+}

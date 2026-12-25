@@ -1,3 +1,10 @@
+/// (left, top, drawn_width, drawn_height) in canvas pixels.
+pub type Placement = (f64, f64, f64, f64);
+/// (x0, y0, x1, y1) canvas pixels showing media.
+pub type CanvasBox = (u32, u32, u32, u32);
+/// (x0, y0, x1, y1) matching rectangle in source pixels.
+pub type SourceBox = (f64, f64, f64, f64);
+
 pub const ZOOM_MIN: f64 = 0.1;
 pub const ZOOM_MAX: f64 = 8.0;
 
@@ -25,7 +32,7 @@ impl FitMode {
 pub fn transform_active(zoom: f64, pan_x: i32, pan_y: i32) -> bool { (zoom - 1.0).abs() > 1e-3 || pan_x != 0 || pan_y != 0 }
 
 /// Where the source lands on the canvas: (left, top, drawn_width, drawn_height).
-pub fn media_placement(width: u32, height: u32, size: (u32, u32), mode: FitMode, zoom: f64, pan_x: f64, pan_y: f64) -> (f64, f64, f64, f64) {
+pub fn media_placement(width: u32, height: u32, size: (u32, u32), mode: FitMode, zoom: f64, pan_x: f64, pan_y: f64) -> Placement {
     let (cw, ch) = (size.0 as f64, size.1 as f64);
     let (w, h) = (width.max(1) as f64, height.max(1) as f64);
     let (sx, sy) = match mode {
@@ -40,7 +47,7 @@ pub fn media_placement(width: u32, height: u32, size: (u32, u32), mode: FitMode,
 }
 
 /// Canvas box (x0, y0, x1, y1) showing media and the matching source box, or None when nothing is visible.
-pub fn visible_box(width: u32, height: u32, size: (u32, u32), placement: (f64, f64, f64, f64)) -> Option<((u32, u32, u32, u32), (f64, f64, f64, f64))> {
+pub fn visible_box(width: u32, height: u32, size: (u32, u32), placement: Placement) -> Option<(CanvasBox, SourceBox)> {
     let (left, top, dw, dh) = placement;
     let x0 = left.floor().max(0.0) as i64;
     let y0 = top.floor().max(0.0) as i64;

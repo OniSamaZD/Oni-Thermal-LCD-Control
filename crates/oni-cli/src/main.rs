@@ -3,7 +3,9 @@
 //! oni-cli send <dev> <image> [mode] [quality] [seconds]     open the panel, send the frame, keep it for N seconds
 //! <dev> is 5408 or 5302.
 use std::path::Path;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 use oni_media::{FitMode, QualityProfile, RenderOptions, encode_jpeg, load_photo, render};
 use oni_protocol::{DeviceId, DeviceSpec, PID_5302, PID_5408, encode};

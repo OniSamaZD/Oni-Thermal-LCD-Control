@@ -10,7 +10,7 @@ pub mod pipeline;
 pub mod playback;
 
 pub use jpeg::{QualityProfile, Pid5302ReportQuality, encode_jpeg};
-pub use placement::{FitMode, ZOOM_MAX, ZOOM_MIN, media_placement, transform_active, visible_box};
+pub use placement::{CanvasBox, FitMode, Placement, SourceBox, ZOOM_MAX, ZOOM_MIN, media_placement, transform_active, visible_box};
 pub use render::{Filter, RenderOptions, load_photo, render, rotate_quarter};
 pub use pipeline::{MediaPipeline, Prepared, QUALITY_PROFILES, quality_for};
 pub use playback::{FrameSource, MediaFrame, MediaKind, media_kind, open_frame_source, timeline_frame_indices};
