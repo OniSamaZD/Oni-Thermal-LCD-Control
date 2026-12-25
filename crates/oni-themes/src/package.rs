@@ -254,7 +254,7 @@ pub fn import_theme_package(path: &Path, user_theme_directory: &Path) -> Result<
     let staging = user_theme_directory.join(format!(".import-{}", random_hex(32)));
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir(&staging)?;
-        std::fs::write(staging.join("theme.json"), package.theme.to_json_pretty())?;
+        std::fs::write(staging.join("theme.json"), crate::py::text_mode(&package.theme.to_json_pretty()))?;
         if let Some(p) = &package.preview {
             std::fs::write(staging.join("preview.png"), p)?;
         }

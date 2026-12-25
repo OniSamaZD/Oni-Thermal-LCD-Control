@@ -209,7 +209,7 @@ impl SensorThemeStore {
         std::fs::create_dir_all(&destination).map_err(|e| ThemeValidationError(e.to_string()))?;
         validate_theme(theme, &theme_resources(&destination), false)?;
         let target = destination.join("theme.json");
-        write_atomic(&target, theme.to_json_pretty().as_bytes()).map_err(|e| ThemeValidationError(e.to_string()))?;
+        write_atomic(&target, crate::py::text_mode(&theme.to_json_pretty()).as_bytes()).map_err(|e| ThemeValidationError(e.to_string()))?;
         Ok(target)
     }
 

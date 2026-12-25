@@ -1055,7 +1055,7 @@ impl SensorThemeDocument {
         let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         std::fs::create_dir_all(&parent).map_err(io)?;
         self.copy_resources(&parent)?;
-        std::fs::write(&target, theme.to_json_pretty()).map_err(io)?;
+        std::fs::write(&target, crate::py::text_mode(&theme.to_json_pretty())).map_err(io)?;
         Ok(target)
     }
 
@@ -1153,7 +1153,7 @@ impl SensorThemeDocument {
         let payload = json!({"theme": theme.to_value(), "asset_root": self.asset_root.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
             "built_in": self.built_in, "saved_at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()});
         let tmp = target.with_extension("tmp");
-        std::fs::write(&tmp, python_json_compact(&payload)).map_err(io)?;
+        std::fs::write(&tmp, crate::py::text_mode(&python_json_compact(&payload))).map_err(io)?;
         std::fs::rename(&tmp, &target).map_err(io)?;
         Ok(Some(target))
     }

@@ -148,7 +148,7 @@ pub fn simple_semantic(alias: &str, records: &[&SensorRecord]) -> Option<usize> 
     let terms: Vec<&str> = alias.split('_').collect();
     records.iter().position(|r| {
         let hay = format!("{} {} {} {}", r.name, r.category, r.canonical_key, r.id).to_lowercase();
-        terms.iter().all(|t| hay.contains(&t.replace("temp", "temp")))
+        terms.iter().all(|t| hay.contains(t))
     })
 }
 

@@ -102,11 +102,19 @@ pub fn py_float_repr(f: f64) -> String {
     if f.is_infinite() {
         return if f > 0.0 { "inf".into() } else { "-inf".into() };
     }
-    if f == f.trunc() && f.abs() < 1e16 {
-        return format!("{f:.1}");
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
     }
-    let s = format!("{f}");
-    if s.contains('e') { s } else { s }
+    // shortest round-trip digits, positional for 1e-4 <= |f| < 1e16 like Python's repr
+    let sci = format!("{f:e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    if (-4..16).contains(&exp) {
+        let s = format!("{f}");
+        if s.contains('.') { s } else { format!("{s}.0") }
+    } else {
+        format!("{mantissa}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+    }
 }
 
 /// `f"{value:.{p}f}"`.
@@ -114,6 +122,12 @@ pub fn fixed(value: f64, precision: usize) -> String {
     let s = format!("{value:.precision$}");
     // Python prints "-0.0" for negative zero, as Rust does; nothing else to adjust.
     s
+}
+
+/// Python text-mode file output (`Path.write_text`): newlines become CRLF on Windows, so files are byte
+/// identical to the ones the Python app writes there (zip members and `write_bytes` keep LF).
+pub fn text_mode(text: &str) -> String {
+    if cfg!(windows) { text.replace('\n', "\r\n") } else { text.to_string() }
 }
 
 /// Slice a string to at most `limit` characters (Python `value[:limit]`).
@@ -125,6 +139,17 @@ pub fn casefold(s: &str) -> String { s.to_lowercase() }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn float_repr() {
+        assert_eq!(py_float_repr(1e16), "1e+16");
+        assert_eq!(py_float_repr(1.5e-5), "1.5e-05");
+        assert_eq!(py_float_repr(0.0001), "0.0001");
+        assert_eq!(py_float_repr(123456789012345678.0), "1.2345678901234568e+17");
+        assert_eq!(py_float_repr(2.0), "2.0");
+        assert_eq!(py_float_repr(0.1), "0.1");
+        assert_eq!(py_float_repr(1e15), "1000000000000000.0");
+    }
+
     #[test]
     fn banker() {
         assert_eq!(round_half_even(0.5), 0.0);
