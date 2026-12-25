@@ -101,6 +101,8 @@ pub struct Palette {
     pub glass: Rgba,
     pub sky_top: Rgba,
     pub sky_mid: Rgba,
+    /// Text on accent surfaces: white, or the page background when the accent is light (Cyberpunk, Emerald).
+    pub on_accent: Rgba,
 }
 
 impl Palette {
@@ -129,6 +131,7 @@ impl Palette {
             glass: t(0x160d2e),
             sky_top: t(0x140b2e),
             sky_mid: t(0x0f0824),
+            on_accent: { let a = t(0x8b5cf6); let lum = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b; if lum > 0.52 { t(0x07060d) } else { rgb(0xffffff) } },
         }
     }
     /// A design colour literal in this theme.

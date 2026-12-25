@@ -41,7 +41,7 @@ impl OniApp {
         let (c1, c2) = (on_change.clone(), on_change);
         let pos = |b: &Cell<Option<Bounds<Pixels>>>, x: Pixels| b.get().map(|b| ((x - b.origin.x) / b.size.width).clamp(0.0, 1.0));
         let v = value.clamp(0.0, 1.0);
-        div().id(SharedString::from(id.to_string())).relative().flex_1().h(s(22.0)).flex().items_center().cursor_pointer()
+        div().id(SharedString::from(id.to_string())).relative().flex_1().mx(s(9.0)).h(s(22.0)).flex().items_center().cursor_pointer()
             .child(canvas(move |b, _, _| b1.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .child(div().w_full().h(s(6.0)).rounded(s(3.0)).bg(hsla(p.border, 0.9))
                 .child(div().h_full().w(gpui::relative(v)).rounded(s(3.0)).bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_hi, 1.0)))))
@@ -271,9 +271,9 @@ fn studio(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement {
         let active = app.studio_tab == i;
         let hover = hsla(p.panel_2, 0.9);
         div().id(SharedString::from(format!("stab-{i}"))).flex().items_center().gap(s(6.0)).px(s(12.0)).h(s(32.0)).rounded(s(8.0)).cursor_pointer().text_size(s(13.0)).font_weight(FontWeight::SEMIBOLD)
-            .when(active, |d| d.bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).text_color(gpui::white()))
+            .when(active, |d| d.bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).text_color(p.on_accent))
             .when(!active, |d| d.text_color(p.muted).hover(move |st| st.bg(hover)))
-            .child(icon(tab_icons[i], 14.0, if active { gpui::white() } else { p.muted.into() })).child(*t)
+            .child(icon(tab_icons[i], 14.0, if active { p.on_accent } else { p.muted })).child(*t)
             .on_click(cx.listener(move |this, _, _, cx| { this.studio_tab = i; cx.notify(); }))
     }));
     let tools = row().gap(s(6.0)).children(["undo", "redo", "minus"].iter().map(|n| ui::icon_button(SharedString::from(format!("st-{n}")), n, 32.0, &p, |_, _, _| {})))
@@ -453,7 +453,7 @@ fn devices(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement {
             .child(row().child(icon("monitor", 18.0, p.accent_hi)).child(div().flex().flex_col().flex_1()
                 .child(text(format!("Thermalright {}", d.model.replace(" LCD", "").replace("Trofeo Vision 9.16", "Trofeo Vision 9.16\"").replace("Trofeo Vision LCD 6.86", "Trofeo Vision 6.86\"")), 18.0, FontWeight::BOLD, p.text))
                 .child(text(format!("{} · {} × {} · Physically verified", d.diagonal, d.resolution.0, d.resolution.1), 12.0, FontWeight::NORMAL, p.muted)))
-                .when(selected, |r| r.child(div().px(s(10.0)).py(s(4.0)).rounded(s(7.0)).bg(p.accent).text_size(s(11.0)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child("Selected"))))
+                .when(selected, |r| r.child(div().px(s(10.0)).py(s(4.0)).rounded(s(7.0)).bg(p.accent).text_size(s(11.0)).font_weight(FontWeight::BOLD).text_color(p.on_accent).child("Selected"))))
             .child(div().flex().items_start().gap(s(18.0))
                 .child(div().flex().flex_col().gap(s(8.0)).w(s(300.0)).flex_none()
                     .child(div().w_full().rounded(s(12.0)).bg(gpui::black()).border_1().border_color(hsla(p.border, 0.9)).p(s(10.0))

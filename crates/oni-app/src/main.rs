@@ -28,6 +28,8 @@ fn main() {
     let hidden = oni_app::hidden_launch(&args);
     application().with_assets(oni_app::icons::Assets).run(move |cx: &mut App| {
         cx.text_system().add_fonts(oni_app::fonts()).ok();
+        // Closing the window hides ONI to the tray; only "Exit" (tray / close-button setting) quits.
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         if hidden {
             // Background start: LCD output runs, no window is created. The tray icon (engine side) calls
             // open_main_window when the user asks for it.

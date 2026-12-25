@@ -168,10 +168,10 @@ impl OniApp {
                 .child(div().flex_none().size(s(42.0)).rounded(s(11.0)).flex().items_center().justify_center()
                     .when(active, |d| d.bg(linear_gradient(135.0, linear_color_stop(p.tint(0x60a5fa), 0.0), linear_color_stop(p.accent, 1.0))))
                     .when(!active, |d| d.bg(hsla(p.panel_2, 0.9)).border_1().border_color(hsla(p.border_soft, 1.0)))
-                    .child(icon(icon_name, 19.0, if active { gpui::white() } else { p.accent_hi.into() })))
+                    .child(icon(icon_name, 19.0, if active { Hsla::from(p.on_accent) } else { p.accent_hi.into() })))
                 .child(div().flex().flex_col().min_w_0().gap(s(1.0))
-                    .child(text(*title, 15.0, FontWeight::SEMIBOLD, gpui::white()).truncate())
-                    .child(text(*sub, 10.5, FontWeight::NORMAL, if active { p.tint(0xede4ff) } else { p.muted }).truncate()))
+                    .child(text(*title, 15.0, FontWeight::SEMIBOLD, if active { Hsla::from(p.on_accent) } else { gpui::white() }).truncate())
+                    .child(text(*sub, 10.5, FontWeight::NORMAL, if active { if p.on_accent == gpui::rgb(0xffffff) { p.tint(0xede4ff) } else { p.on_accent } } else { p.muted }).truncate()))
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx)))
         });
         // one glow slides between destinations
@@ -226,7 +226,10 @@ impl OniApp {
             .child(btn("win-bell", "bell", WindowControlArea::Drag, false))
             .child(btn("win-min", "win-min", WindowControlArea::Min, false).on_click(|_, window, _| window.minimize_window()))
             .child(btn("win-max", if self.maximized { "win-restore" } else { "win-max" }, WindowControlArea::Max, false).on_click(cx.listener(|this, _, window, cx| { window.zoom_window(); this.maximized = !this.maximized; cx.notify(); })))
-            .child(btn("win-close", "win-close", WindowControlArea::Close, true).on_click(|_, window, _| window.remove_window()))
+            .child(btn("win-close", "win-close", WindowControlArea::Close, true).on_click(cx.listener(|this, _, window, cx| {
+                // "Minimize to tray" (default): the window goes away, LCD output keeps running in the background.
+                if this.model.settings().close_button_behavior == "exit_application" { this.send(Command::Quit, cx); cx.quit(); } else { window.remove_window(); }
+            })))
     }
 
     fn banner(&self, width: f32, actions: Vec<AnyElement>, right: Option<AnyElement>) -> impl IntoElement {

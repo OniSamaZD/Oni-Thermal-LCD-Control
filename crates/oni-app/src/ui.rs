@@ -31,7 +31,7 @@ pub enum Kind { Normal, Primary, Deep, Danger, Flat }
 /// Buttons share one look per kind (celButton / celPrimary / celDeep / celDanger / celFlat).
 pub fn button(id: impl Into<SharedString>, label: &str, icon_name: Option<&str>, kind: Kind, p: &Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let (bg, border, fg): (Hsla, Hsla, Hsla) = match kind {
-        Kind::Primary => (p.accent.into(), p.accent_hi.into(), gpui::white()),
+        Kind::Primary => (p.accent.into(), p.accent_hi.into(), p.on_accent.into()),
         Kind::Deep => (hsla(p.deep, 0.95), hsla(p.accent, 0.55), gpui::white()),
         Kind::Danger => (hsla(p.bad, 0.16), hsla(p.bad, 0.55), p.bad.into()),
         Kind::Flat => (gpui::transparent_black(), gpui::transparent_black(), p.muted.into()),
@@ -101,7 +101,7 @@ pub fn chip(id: impl Into<SharedString>, label: &str, selected: bool, p: &Palett
     let hover = hsla(p.border, 0.8);
     let base = div().id(id.into()).flex().flex_1().items_center().justify_center().h(s(30.0)).px(s(10.0)).rounded(s(8.0)).text_size(s(12.5)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().child(label.to_string()).on_click(on_click);
     if selected {
-        base.bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).text_color(gpui::white())
+        base.bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).text_color(p.on_accent)
     } else {
         base.bg(hsla(p.panel_2, 0.7)).border_1().border_color(hsla(p.border_soft, 1.0)).text_color(p.muted).hover(move |st| st.bg(hover))
     }
@@ -126,7 +126,7 @@ pub fn checkbox(id: impl Into<SharedString>, label: &str, on: bool, p: &Palette,
     let border: Hsla = if on { p.accent.into() } else { hsla(p.border, 1.0) };
     div().id(id.into()).flex().items_center().gap(s(10.0)).py(s(4.0)).cursor_pointer().on_click(on_click)
         .child(div().flex_none().size(s(18.0)).rounded(s(5.0)).border_1().border_color(border).flex().items_center().justify_center()
-            .when(on, |d| d.bg(linear_gradient(135.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).child(icon("check", 13.0, gpui::white()))))
+            .when(on, |d| d.bg(linear_gradient(135.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).child(icon("check", 13.0, p.on_accent))))
         .child(text(label.to_string(), 13.0, FontWeight::NORMAL, p.text))
 }
 
