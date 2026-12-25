@@ -134,6 +134,15 @@ impl MediaPipeline {
 
     pub fn release_source(&mut self) { self.source = None; }
 
+    /// Drop the animation frame cache (nothing animated is playing).
+    pub fn clear_animation(&mut self) {
+        self.animation.clear();
+        self.animation_bytes = 0;
+    }
+
+    /// True while a decoded source photo is cached.
+    pub fn holds_source(&self) -> bool { self.source.is_some() }
+
     fn static_key(&self, path: &Path, device: &DeviceSpec, opt: &RenderOptions, rotation: i32, quality: u8) -> Result<StaticKey, MediaError> {
         let (p, mtime, size) = Self::file_identity(path)?;
         Ok(StaticKey { path: p, mtime, size, device: device.id.to_string(), mode: opt.mode, rotation: rotation.rem_euclid(360), quality, pan: (opt.pan_x, opt.pan_y), zoom_milli: zoom_key(opt.zoom), brightness: opt.brightness })

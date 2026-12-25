@@ -17,8 +17,15 @@ name = "oni-shots"
 path = "src/bin/oni-shots.rs"
 required-features = ["shots"]
 
+[[bin]]
+name = "oni-idle-probe"
+path = "src/bin/oni-idle-probe.rs"
+required-features = ["probe"]
+
 [features]
 shots = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu"]
+# background-activity measurement (headless backend, simulated panels)
+probe = ["dep:tempfile"]
 
 [dependencies]
 gpui = "0.3.0"
@@ -35,12 +42,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 oni-protocol = { path = "../oni-protocol" }
 oni-media = { path = "../oni-media" }
+tempfile = { version = "3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 oni-usb = { path = "../oni-usb" }
 rfd = { version = "0.18", default-features = false }
 tray-icon = "0.29"
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_Memory"] }
 
 [dev-dependencies]
 tempfile = "3"

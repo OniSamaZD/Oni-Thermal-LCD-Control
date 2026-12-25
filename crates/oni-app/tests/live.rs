@@ -39,6 +39,7 @@ fn start(settings_json: Option<String>) -> Env {
         scan_every: Duration::from_millis(300),
         dialogs: false,
         version: "test".into(),
+        start_hidden: false,
     });
     Env { _dir: dir, settings, host, model }
 }
@@ -188,4 +189,40 @@ fn window_geometry_round_trips_and_honours_remember_setting() {
     env.model.send(Command::SaveWindowGeometry(vec![1, 2, 1300, 800], false));
     env.model.shutdown();
     assert_eq!(saved(&env.settings)["window_geometry"], serde_json::json!([10, 20, 1300, 800]));
+}
+
+/// Tray start (`--start-minimized`): no sensor polling, no periodic snapshots, edit caches dropped;
+/// opening the window turns sensors and snapshots back on; output keeps going throughout.
+#[test]
+fn hidden_start_does_no_interface_work() {
+    let p = photo();
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let json = serde_json::json!({"active_profile": "Default", "output_modes": {"0416:5408": "media"},
+        "profiles": {"Default": {"0416:5408": {"media": p, "fit_mode": "Fill", "fps": "1 FPS", "desired_playback_state": "Playing", "playing": true, "output_mode": "media"}}}});
+    std::fs::write(&settings, json.to_string()).unwrap();
+    let host = FakeHost::all();
+    let mut model = LiveModel::start(LiveOptions {
+        host: Box::new(host.clone()), sensors: Box::new(|| Box::new(sensors())), settings_path: settings, user_themes: dir.path().join("themes"),
+        builtin_themes: None, cache_dir: dir.path().join("cache"), autostart: false, scan_every: Duration::from_millis(300), dialogs: false,
+        version: "test".into(), start_hidden: true,
+    });
+    wait("photo while hidden", || host.frames("0416:5408") > 0);
+    std::thread::sleep(Duration::from_millis(2500));
+    let s = model.idle_stats();
+    assert_eq!(s.sensor_polls, 0, "no sensor reads without a window or sensor theme");
+    assert!(!s.sensor_thread, "sensor thread not even started");
+    assert!(s.working_set_trims >= 1, "trimmed after hiding");
+    let before = model.idle_stats().publishes;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(model.idle_stats().publishes, before, "no periodic snapshots while hidden");
+    assert!(!dir.path().join("cache/theme-thumbs").exists(), "no thumbnails at a tray start");
+
+    model.set_ui_active(true);
+    wait("sensors poll with a window", || model.idle_stats().sensor_polls > 0);
+    wait("snapshots with a window", || model.idle_stats().publishes > before + 1);
+    let frames = host.frames("0416:5408");
+    model.set_ui_active(false);
+    wait("output continues hidden", || host.frames("0416:5408") > frames);
+    model.shutdown();
 }

@@ -73,6 +73,9 @@ pub struct DisplayEngine {
     reconnects: u64,
     last_error: String,
     pub auto_reconnect: bool,
+    /// Background (no window): keep only what re-sending needs. A static photo's decoded source is
+    /// released right after its frame is encoded (the next zoom/pan edit decodes it again).
+    lean: bool,
 }
 
 fn options(p: &DisplayProfile) -> RenderOptions {
@@ -87,7 +90,7 @@ impl DisplayEngine {
         Self {
             spec, session: new_session(spec, &sinks), sinks, pipeline: Arc::new(Mutex::new(MediaPipeline::default())), scheduler: None, ownership: OutputOwnership::default(),
             profile: DisplayProfile::default(), desired: Desired::Stopped, media: None, kind: None, overlay: Arc::new(Mutex::new(None)),
-            last: Arc::new(Mutex::new((0.0, 0, None))), timeline_epoch: None, reconnects: 0, last_error: String::new(), auto_reconnect: true,
+            last: Arc::new(Mutex::new((0.0, 0, None))), timeline_epoch: None, reconnects: 0, last_error: String::new(), auto_reconnect: true, lean: false,
         }
     }
 
@@ -196,9 +199,35 @@ impl DisplayEngine {
             _ => pipe.prepare_static(&path, self.spec, &opts, self.profile.rotation as i32, self.quality()),
         }
         .map_err(|e| e.to_string())?;
+        if self.lean {
+            pipe.release_source();
+        }
         drop(pipe);
         self.publish(&prepared, true);
         Ok(())
+    }
+
+    /// Background mode on/off. Turning it on also drops what is only kept for fast edits now
+    /// (decoded photo source; animation frame cache when nothing animated is playing).
+    pub fn set_lean(&mut self, lean: bool) {
+        self.lean = lean;
+        if lean {
+            self.trim_memory();
+        }
+    }
+
+    pub fn is_lean(&self) -> bool { self.lean }
+
+    /// True while the pipeline keeps a decoded source photo (tests / diagnostics).
+    pub fn holds_source(&self) -> bool { self.pipeline.lock().unwrap().holds_source() }
+
+    /// Free caches that only speed up edits; the held frame and any running playback are untouched.
+    pub fn trim_memory(&mut self) {
+        let mut pipe = self.pipeline.lock().unwrap();
+        pipe.release_source();
+        if self.scheduler.is_none() {
+            pipe.clear_animation();
+        }
     }
 
     fn start_animated(&mut self) -> Result<(), String> {

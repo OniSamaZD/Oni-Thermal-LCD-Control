@@ -125,3 +125,21 @@ fn process_counters() -> (f64, f64, u32) {
         (ticks / 100.0, get("VmData:") / 1024.0, get("Threads:") as u32)
     }
 }
+
+/// paint_memory.trim_process_memory: give free heap pages back and let Windows move this process's
+/// untouched pages out of its working set. Pages still in use (a playing LCD video) come straight
+/// back, so nothing on the panels changes. No-op elsewhere.
+#[allow(unsafe_code)]
+pub fn trim_working_set() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

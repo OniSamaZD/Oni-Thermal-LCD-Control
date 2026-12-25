@@ -147,6 +147,8 @@ pub struct LiveOptions {
     /// Pick files with native dialogs (off in tests).
     pub dialogs: bool,
     pub version: String,
+    /// Started for the tray only (`--start-minimized`): no window yet.
+    pub start_hidden: bool,
 }
 
 impl LiveOptions {
@@ -165,6 +167,7 @@ impl LiveOptions {
             scan_every: Duration::from_secs(5),
             dialogs: true,
             version: format!("v{}", env!("CARGO_PKG_VERSION")),
+            start_hidden: false,
         }
     }
 }
@@ -197,10 +200,33 @@ struct Shared {
     snapshot: Mutex<Arc<Snapshot>>,
     generation: AtomicU64,
     events: Mutex<Vec<UiEvent>>,
+    /// A window is open. Hidden (tray only), the backend does no interface work at all.
+    ui_active: AtomicBool,
+    stats: IdleCounters,
+}
+
+#[derive(Default)]
+struct IdleCounters {
+    backend_wakeups: AtomicU64,
+    sensor_polls: AtomicU64,
+    publishes: AtomicU64,
+    trims: AtomicU64,
+    sensor_thread: AtomicBool,
+}
+
+/// Background-activity counters (measurements and tests).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdleStats {
+    pub backend_wakeups: u64,
+    pub sensor_polls: u64,
+    pub publishes: u64,
+    pub working_set_trims: u64,
+    pub sensor_thread: bool,
 }
 
 impl Shared {
     fn publish(&self, s: Snapshot) {
+        self.stats.publishes.fetch_add(1, Ordering::Relaxed);
         *self.snapshot.lock().unwrap() = Arc::new(s);
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -220,6 +246,8 @@ enum Msg {
     ImportTheme(PathBuf),
     ExportTheme(String, PathBuf),
     ThumbsReady,
+    /// The window opened (true) or closed / hid to the tray (false).
+    UiActive(bool),
     Shutdown(Sender<()>),
 }
 
@@ -236,7 +264,7 @@ pub struct LiveModel {
 impl LiveModel {
     pub fn start(opts: LiveOptions) -> Self {
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { snapshot: Mutex::new(Arc::new(Snapshot::default())), generation: AtomicU64::new(1), events: Mutex::new(Vec::new()) });
+        let shared = Arc::new(Shared { snapshot: Mutex::new(Arc::new(Snapshot::default())), generation: AtomicU64::new(1), events: Mutex::new(Vec::new()), ui_active: AtomicBool::new(!opts.start_hidden), stats: IdleCounters::default() });
         let dialogs = opts.dialogs;
         let version = opts.version.clone();
         let (s2, tx2) = (shared.clone(), tx.clone());
@@ -276,6 +304,27 @@ impl LiveModel {
 
     /// True once the backend has stopped.
     pub fn stopped(&self) -> bool { self.worker.lock().unwrap().is_none() }
+
+    /// Tell the backend whether a window is open. Hidden, it publishes nothing, polls sensors only
+    /// for sensor-theme output, releases edit caches and trims the working set (paint_memory.py).
+    pub fn set_ui_active(&self, active: bool) {
+        if self.shared.ui_active.swap(active, Ordering::SeqCst) != active {
+            self.post(Msg::UiActive(active));
+        }
+    }
+
+    pub fn ui_active(&self) -> bool { self.shared.ui_active.load(Ordering::SeqCst) }
+
+    pub fn idle_stats(&self) -> IdleStats {
+        let c = &self.shared.stats;
+        IdleStats {
+            backend_wakeups: c.backend_wakeups.load(Ordering::Relaxed),
+            sensor_polls: c.sensor_polls.load(Ordering::Relaxed),
+            publishes: c.publishes.load(Ordering::Relaxed),
+            working_set_trims: c.trims.load(Ordering::Relaxed),
+            sensor_thread: c.sensor_thread.load(Ordering::Relaxed),
+        }
+    }
 }
 
 impl UiModel for LiveModel {
@@ -362,8 +411,13 @@ struct Backend {
     runtime: SensorThemeOutputRuntime,
     sensors: SensorSlot,
     sensor_interval: Arc<AtomicU64>,
-    sensor_stop: Arc<AtomicBool>,
+    sensor_ctl: Arc<SensorCtl>,
+    sensor_factory: Option<SensorFactory>,
     sensor_thread: Option<JoinHandle<()>>,
+    ui_active: bool,
+    next_trim: Option<Instant>,
+    trim_step: u32,
+    thumbs_started: bool,
     history: HashMap<&'static str, VecDeque<f32>>,
     last_sensor_poll: f64,
     scan_every: Duration,
@@ -382,22 +436,8 @@ impl Backend {
         let settings = store.load();
         let sensors = Arc::new(Mutex::new((Arc::new(Vec::new()), Vec::new())));
         let sensor_interval = Arc::new(AtomicU64::new(settings.sensor_interval_ms.clamp(100, 10_000) as u64));
-        let sensor_stop = Arc::new(AtomicBool::new(false));
-        let sensor_thread = {
-            let (slot, interval, stop, shared, factory) = (sensors.clone(), sensor_interval.clone(), sensor_stop.clone(), shared.clone(), opts.sensors);
-            std::thread::Builder::new().name("oni-sensors".into()).spawn(move || {
-                let mut feed = factory();
-                while !stop.load(Ordering::SeqCst) {
-                    let (values, health) = feed.poll();
-                    *slot.lock().unwrap() = (Arc::new(values), health);
-                    shared.generation.fetch_add(1, Ordering::SeqCst);
-                    let until = Instant::now() + Duration::from_millis(interval.load(Ordering::SeqCst));
-                    while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }).ok()
-        };
+        let sensor_ctl = Arc::new(SensorCtl::default());
+        let ui_active = !opts.start_hidden;
         let themes = match &opts.builtin_themes {
             Some(dir) => SensorThemeStore::with_builtins(opts.user_themes.clone(), dir.clone()),
             None => SensorThemeStore::new(Some(opts.user_themes.clone()), None),
@@ -405,7 +445,8 @@ impl Backend {
         let global_brightness = settings.profiles.get(&settings.active_profile).and_then(|p| p.values().next()).map(|p| p.brightness.clamp(0, 100) as u8).unwrap_or(100);
         let mut b = Self {
             opts_host: opts.host, shared, tx, store, settings, dirty_since: None, engines: HashMap::new(), present: Vec::new(), themes, theme_list: Vec::new(),
-            thumbs: opts.cache_dir.join("theme-thumbs"), runtime: SensorThemeOutputRuntime::default(), sensors, sensor_interval, sensor_stop, sensor_thread,
+            thumbs: opts.cache_dir.join("theme-thumbs"), runtime: SensorThemeOutputRuntime::default(), sensors, sensor_interval, sensor_ctl, sensor_factory: Some(opts.sensors), sensor_thread: None,
+            ui_active, next_trim: None, trim_step: 0, thumbs_started: false,
             history: HashMap::new(), last_sensor_poll: 0.0, scan_every: opts.scan_every, next_scan: Instant::now() + opts.scan_every, next_heal: Instant::now(),
             autostart: opts.autostart, global_brightness, editing_theme: None, usage: platform::Usage::default(), errors: HashMap::new(),
         };
@@ -423,6 +464,7 @@ impl Backend {
             if !self.engines.contains_key(&id) {
                 let mut e = DisplayEngine::new(spec, self.opts_host.sinks());
                 e.auto_reconnect = self.settings.auto_reconnect;
+                e.set_lean(!self.ui_active);
                 self.engines.insert(id.clone(), e);
                 // a panel that appears later gets its saved output, like a start-up restore
                 self.restore_device(&id);
@@ -655,11 +697,15 @@ impl Backend {
         let mut list = self.themes.list_builtin();
         list.extend(self.themes.list_user());
         self.theme_list = list;
-        self.spawn_thumbnails();
+        // gallery thumbnails are interface work: rendered when a window is open, never at a tray start
+        if self.ui_active {
+            self.spawn_thumbnails();
+        }
     }
 
     /// Gallery thumbnails rendered once with demonstration values, cached as PNG.
-    fn spawn_thumbnails(&self) {
+    fn spawn_thumbnails(&mut self) {
+        self.thumbs_started = true;
         let missing: Vec<StoredTheme> = self.theme_list.iter().filter(|t| !thumb_fresh(&self.thumbs, t)).cloned().collect();
         if missing.is_empty() {
             return;
@@ -826,6 +872,7 @@ impl Backend {
                     self.settings.performance_mode = mode.name.into();
                     self.settings.sensor_interval_ms = mode.sensor_interval_ms as i64;
                     self.sensor_interval.store(mode.sensor_interval_ms as u64, Ordering::SeqCst);
+                    self.sensor_ctl.notify();
                     self.dirty();
                 }
             }
@@ -871,6 +918,7 @@ impl Backend {
         st.performance_mode = s.performance_mode.clone();
         st.display_sync = s.display_sync;
         self.sensor_interval.store(self.settings.sensor_interval_ms as u64, Ordering::SeqCst);
+        self.sensor_ctl.notify();
         let auto = self.settings.auto_reconnect;
         for e in self.engines.values_mut() { e.auto_reconnect = auto; }
         if startup_changed && self.autostart
@@ -896,8 +944,24 @@ impl Backend {
 
     fn run(&mut self, rx: Receiver<Msg>) {
         let mut next_publish = Instant::now();
+        if !self.ui_active {
+            self.enter_background();
+        }
         loop {
-            let wait = if self.runtime.active_device_ids().is_empty() { Duration::from_millis(250) } else { Duration::from_millis(33) };
+            let themes_active = !self.runtime.active_device_ids().is_empty();
+            self.update_sensor_demand(themes_active);
+            let now = Instant::now();
+            let wait = if themes_active {
+                Duration::from_millis(33)
+            } else if self.ui_active {
+                next_publish.saturating_duration_since(now).clamp(Duration::from_millis(20), Duration::from_millis(250))
+            } else {
+                // hidden and no sensor theme: sleep until the next scan / heal / save / trim deadline
+                let mut until = self.next_scan.min(self.next_heal);
+                if let Some(t) = self.dirty_since { until = until.min(t + Duration::from_millis(850)); }
+                if let Some(t) = self.next_trim { until = until.min(t); }
+                until.saturating_duration_since(now).clamp(Duration::from_millis(20), Duration::from_secs(5))
+            };
             let mut changed = false;
             match rx.recv_timeout(wait) {
                 Ok(m) => {
@@ -910,7 +974,10 @@ impl Backend {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => { self.finish(); return; }
             }
-            self.render_themes();
+            self.shared.stats.backend_wakeups.fetch_add(1, Ordering::Relaxed);
+            if themes_active {
+                self.render_themes();
+            }
             let now = Instant::now();
             if now >= self.next_scan {
                 self.next_scan = now + self.scan_every;
@@ -924,11 +991,71 @@ impl Backend {
             if self.dirty_since.is_some_and(|t| t.elapsed() > Duration::from_millis(800)) {
                 self.save_now();
             }
-            if changed || now >= next_publish {
-                next_publish = now + Duration::from_millis(500);
+            if !self.ui_active && self.next_trim.is_some_and(|t| now >= t) {
+                self.trim_now();
+            }
+            // hidden: no periodic snapshots (nothing reads them); commands still publish their result
+            if changed || (self.ui_active && now >= next_publish) {
+                next_publish = now + Duration::from_millis(self.publish_interval_ms());
                 self.publish();
             }
         }
+    }
+
+    /// Snapshot period while a window is open: the resource mode's diagnostics interval (gui.py).
+    fn publish_interval_ms(&self) -> u64 {
+        output::resource_mode(&self.settings.performance_mode).map(|m| m.diagnostics_interval_ms as u64).unwrap_or(500).clamp(100, 5000)
+    }
+
+    /// Sensors are read only while something shows them: an open window or a sensor theme / overlay.
+    fn update_sensor_demand(&mut self, themes_active: bool) {
+        let wanted = self.ui_active || themes_active;
+        if wanted && self.sensor_thread.is_none() {
+            self.spawn_sensor_thread();
+        }
+        self.sensor_ctl.set_wanted(wanted);
+    }
+
+    fn spawn_sensor_thread(&mut self) {
+        let Some(factory) = self.sensor_factory.take() else { return };
+        let (slot, interval, ctl, shared) = (self.sensors.clone(), self.sensor_interval.clone(), self.sensor_ctl.clone(), self.shared.clone());
+        self.shared.stats.sensor_thread.store(true, Ordering::Relaxed);
+        self.sensor_thread = std::thread::Builder::new().name("oni-sensors".into()).spawn(move || {
+            let mut feed = factory();
+            loop {
+                if !ctl.wait_wanted() { return; }
+                let (values, health) = feed.poll();
+                shared.stats.sensor_polls.fetch_add(1, Ordering::Relaxed);
+                *slot.lock().unwrap() = (Arc::new(values), health);
+                shared.generation.fetch_add(1, Ordering::SeqCst);
+                if !ctl.sleep(Duration::from_millis(interval.load(Ordering::SeqCst))) { return; }
+            }
+        }).ok();
+    }
+
+    fn enter_background(&mut self) {
+        for e in self.engines.values_mut() { e.set_lean(true); }
+        // paint_memory.py: trim 1.5 s after hiding, again after 45 s, then every 5 minutes
+        self.trim_step = 0;
+        self.next_trim = Some(Instant::now() + Duration::from_millis(1500));
+    }
+
+    fn enter_foreground(&mut self) {
+        self.next_trim = None;
+        for e in self.engines.values_mut() { e.set_lean(false); }
+        if !self.thumbs_started {
+            self.spawn_thumbnails();
+        }
+        self.publish();
+    }
+
+    fn trim_now(&mut self) {
+        for e in self.engines.values_mut() { e.trim_memory(); }
+        platform::trim_working_set();
+        self.shared.stats.trims.fetch_add(1, Ordering::Relaxed);
+        self.trim_step += 1;
+        let next = match self.trim_step { 1 => Duration::from_secs(45), _ => Duration::from_secs(300) };
+        self.next_trim = Some(Instant::now() + next);
     }
 
     /// false = stop the loop
@@ -959,6 +1086,12 @@ impl Backend {
                 match r { Ok(p) => self.shared.event(UiEvent::Status(format!("Exported to {}", p.display()))), Err(e) => self.shared.event(UiEvent::Status(e.to_string())) }
             }
             Msg::ThumbsReady => {}
+            Msg::UiActive(active) => {
+                if active != self.ui_active {
+                    self.ui_active = active;
+                    if active { self.enter_foreground(); } else { self.enter_background(); }
+                }
+            }
             Msg::ShowTheme { theme, root, displays, fps } => {
                 for d in &displays {
                     let over = self.settings.output_modes.get(d).map(String::as_str) == Some("media_with_sensor_overlay");
@@ -986,7 +1119,7 @@ impl Backend {
         self.runtime.clear();
         for e in self.engines.values_mut() { e.shutdown(); }
         self.engines.clear();
-        self.sensor_stop.store(true, Ordering::SeqCst);
+        self.sensor_ctl.stop();
         if let Some(t) = self.sensor_thread.take() { let _ = t.join(); }
     }
 
@@ -1161,7 +1294,44 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        self.sensor_stop.store(true, Ordering::SeqCst);
+        self.sensor_ctl.stop();
+    }
+}
+
+/// Wakes / parks the sensor thread without polling loops.
+#[derive(Default)]
+struct SensorCtl {
+    state: Mutex<(bool, bool)>, // (wanted, stop)
+    cv: std::sync::Condvar,
+}
+
+impl SensorCtl {
+    fn set_wanted(&self, wanted: bool) {
+        let mut g = self.state.lock().unwrap();
+        if g.0 != wanted {
+            g.0 = wanted;
+            self.cv.notify_all();
+        }
+    }
+    fn notify(&self) { self.cv.notify_all(); }
+    fn stop(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.cv.notify_all();
+    }
+    /// Park until sensors are wanted; false = stop.
+    fn wait_wanted(&self) -> bool {
+        let mut g = self.state.lock().unwrap();
+        while !g.0 && !g.1 {
+            g = self.cv.wait(g).unwrap();
+        }
+        !g.1
+    }
+    /// Sleep one interval (woken early by stop / interval changes); false = stop.
+    fn sleep(&self, d: Duration) -> bool {
+        let g = self.state.lock().unwrap();
+        if g.1 { return false; }
+        let (g, _) = self.cv.wait_timeout(g, d).unwrap();
+        !g.1
     }
 }
 

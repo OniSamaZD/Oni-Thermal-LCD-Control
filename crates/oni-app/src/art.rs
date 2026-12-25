@@ -80,6 +80,12 @@ thread_local! {
     static IMAGES: RefCell<HashMap<(String, String), Arc<RenderImage>>> = RefCell::new(HashMap::new());
 }
 
+/// Drop every decoded / themed image (the window closed; they are rebuilt on the next open).
+pub fn clear_caches() {
+    SOURCES.with(|c| c.borrow_mut().clear());
+    IMAGES.with(|c| c.borrow_mut().clear());
+}
+
 /// Decoded, themed RGBA artwork.
 pub fn themed_rgba(name: &'static str, palette: &Palette) -> Arc<RgbaImage> {
     SOURCES.with(|c| {

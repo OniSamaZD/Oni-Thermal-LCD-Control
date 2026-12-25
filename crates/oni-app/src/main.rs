@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, Bounds, Global, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, Global, GraphicalEnvironment, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, WindowingRequest, point, prelude::*, px, size};
 use gpui_platform::application;
 use oni_app::app::OniApp;
 use oni_app::live::{LiveModel, LiveOptions};
@@ -21,6 +21,7 @@ struct Shell {
     model: LiveModel,
     window: Option<WindowHandle<OniApp>>,
     opening: bool,
+    fonts_loaded: bool,
     inbox: Arc<Mutex<Vec<String>>>,
     _instance: Option<InstanceGuard>,
     #[cfg(windows)]
@@ -36,6 +37,28 @@ fn open_main_window(cx: &mut App) {
             return;
         }
     if cx.global::<Shell>().opening {
+        return;
+    }
+    cx.global_mut::<Shell>().opening = true;
+    if !cx.global::<Shell>().fonts_loaded {
+        // interface-only resources load with the first window, never at a tray start
+        cx.text_system().add_fonts(oni_app::fonts()).ok();
+        cx.global_mut::<Shell>().fonts_loaded = true;
+    }
+    if cx.graphical_environment().is_none() {
+        // started (or returned) headless: attach the GPU first, then open
+        let attach = cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+        cx.spawn(async move |cx| {
+            let result = attach.await;
+            cx.update(|cx| {
+                cx.global_mut::<Shell>().opening = false;
+                match result {
+                    Ok(()) => open_main_window(cx),
+                    Err(e) => eprintln!("could not attach graphics: {e:#}"),
+                }
+            });
+        })
+        .detach();
         return;
     }
     let model = cx.global::<Shell>().model.clone();
@@ -66,7 +89,6 @@ fn open_main_window(cx: &mut App) {
             app
         }),
     );
-    cx.global_mut::<Shell>().opening = true;
     cx.spawn(async move |cx| {
         let result = opened.await;
         cx.update(|cx| {
@@ -75,6 +97,7 @@ fn open_main_window(cx: &mut App) {
             match result {
                 Ok(handle) => {
                     shell.window = Some(handle);
+                    shell.model.set_ui_active(true);
                     cx.activate(true);
                 }
                 Err(e) => eprintln!("could not open the window: {e:#}"),
@@ -95,8 +118,24 @@ fn quit(cx: &mut App) {
     cx.quit();
 }
 
+/// The window was closed / hidden to the tray: no interface work until it opens again. The GPU
+/// session (and its vsync thread) is released, UI caches are dropped, the backend goes lean and
+/// trims the working set (paint_memory.py).
+fn window_gone(cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    shell.window = None;
+    shell.model.set_ui_active(false);
+    oni_app::art::clear_caches();
+    if cx.graphical_environment().is_some() {
+        cx.request_windowing(WindowingRequest::Headless).detach();
+    }
+}
+
 /// Second launches, tray clicks and menu items.
 fn poll(cx: &mut App) {
+    if cx.global::<Shell>().window.is_some() && !cx.global::<Shell>().opening && cx.windows().is_empty() {
+        window_gone(cx);
+    }
     let messages: Vec<String> = std::mem::take(&mut *cx.global::<Shell>().inbox.lock().unwrap());
     for m in messages {
         match m.as_str() {
@@ -134,23 +173,29 @@ fn main() {
     if quit_request {
         return; // nothing was running
     }
-    application().with_assets(oni_app::icons::Assets).run(move |cx: &mut App| {
-        cx.text_system().add_fonts(oni_app::fonts()).ok();
+    // Windows startup (tray only) starts headless: no GPU device, no vsync thread until a window opens.
+    let windowing = if hidden { WindowingRequest::Headless } else { WindowingRequest::Windowed(GraphicalEnvironment::detect()) };
+    application().with_assets(oni_app::icons::Assets).with_windowing(windowing).run(move |cx: &mut App| {
         oni_app::text_input::bind_keys(cx);
         // Closing the window hides ONI to the tray; only "Exit" (tray / close-button setting) quits.
         cx.set_quit_mode(gpui::QuitMode::Explicit);
-        let model = LiveModel::start(LiveOptions::system());
+        let mut options = LiveOptions::system();
+        options.start_hidden = hidden;
+        let model = LiveModel::start(options);
         cx.set_global(Shell {
             model,
             window: None,
             opening: false,
+            fonts_loaded: false,
             inbox,
             _instance: instance,
             #[cfg(windows)]
             _tray: oni_app::tray::Tray::install().map_err(|e| eprintln!("tray: {e}")).ok(),
         });
         cx.spawn(async move |cx| loop {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            // tray / second-launch messages: snappy with a window, a slow tick while in the tray
+            let open = cx.update(|cx| cx.global::<Shell>().window.is_some());
+            cx.background_executor().timer(Duration::from_millis(if open { 120 } else { 300 })).await;
             cx.update(poll);
         })
         .detach();
