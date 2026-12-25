@@ -1,0 +1,149 @@
+{
+  "start_minimized": false,
+  "close_to_tray": true,
+  "close_button_behavior": "minimize_to_tray",
+  "start_with_windows": false,
+  "minimize_to_tray": false,
+  "restore_previous_media": true,
+  "auto_reconnect": true,
+  "remember_window_position": true,
+  "default_fps": "Auto",
+  "default_display_mode": "Fit",
+  "stale_frame_dropping": true,
+  "resume_playback": true,
+  "hardware_decode": false,
+  "effects_enabled": true,
+  "theme_name": "Crimson",
+  "classic_layout": false,
+  "celestial_motion": "",
+  "performance_mode": "Normal",
+  "sensor_interval_ms": 500,
+  "last_media_directory": "",
+  "media_library": [
+    "C:\\Users\\x\\Pictures\\\u00e7\u00b0.png",
+    "D:\\videos\\a b.mp4"
+  ],
+  "sensor_favorites": [],
+  "recent_sensors": [],
+  "sensor_theme_favorites": [],
+  "recent_sensor_themes": [],
+  "monitor_layouts": {
+    "0416:5408": {
+      "apex": {
+        "x": 1,
+        "y": 2.5,
+        "name": "CPU \u00b0C"
+      }
+    }
+  },
+  "monitor_layout_library": {},
+  "monitor_theme_bindings": {},
+  "designer_geometry": [],
+  "window_geometry": [
+    100,
+    200,
+    1672,
+    941
+  ],
+  "window_maximized": false,
+  "sidebar_expanded": true,
+  "display_layout": "stacked",
+  "display_order": [
+    "0416:5408",
+    "0416:5302"
+  ],
+  "splitter_sizes": [],
+  "preview_scales": {
+    "0416:5408": 100,
+    "0416:5302": 100
+  },
+  "advanced_expanded": {},
+  "active_profile": "Gaming \ud83d\ude00",
+  "display_sync": true,
+  "unified_sync_view": false,
+  "link_brightness": false,
+  "output_modes": {
+    "0416:5408": "stopped",
+    "0416:5302": "stopped"
+  },
+  "monitor_templates": {},
+  "sensor_theme_ids": {},
+  "sensor_theme_fps": {
+    "0416:5408": 2,
+    "0416:5302": 2
+  },
+  "sensor_theme_overlay_opacity": {
+    "0416:5408": 0.75
+  },
+  "profiles": {
+    "Default": {
+      "0416:5408": {
+        "media": "",
+        "fit_mode": "Fit",
+        "rotation": 0,
+        "fps": "Auto",
+        "playing": false,
+        "pan_x": 0,
+        "pan_y": 0,
+        "zoom": 1.0,
+        "quality": "Balanced",
+        "brightness": 100,
+        "desired_playback_state": "",
+        "output_mode": "media",
+        "sensor_template": "",
+        "preview_scale": 100,
+        "media_type": "",
+        "media_by_type": {},
+        "sensor_theme_id": "",
+        "sensor_theme_fps": 2,
+        "theme_overlay_opacity": 1.0
+      },
+      "0416:5302": {
+        "media": "",
+        "fit_mode": "Fit",
+        "rotation": 0,
+        "fps": "Auto",
+        "playing": false,
+        "pan_x": 0,
+        "pan_y": 0,
+        "zoom": 1.0,
+        "quality": "Balanced",
+        "brightness": 100,
+        "desired_playback_state": "",
+        "output_mode": "media",
+        "sensor_template": "",
+        "preview_scale": 100,
+        "media_type": "",
+        "media_by_type": {},
+        "sensor_theme_id": "",
+        "sensor_theme_fps": 2,
+        "theme_overlay_opacity": 1.0
+      }
+    },
+    "Gaming \ud83d\ude00": {
+      "0416:5408": {
+        "media": "C:\\m\\x.gif",
+        "fit_mode": "Fill",
+        "rotation": 90,
+        "fps": "30",
+        "playing": true,
+        "pan_x": 12,
+        "pan_y": -4,
+        "zoom": 1.25,
+        "quality": "Extreme FPS",
+        "brightness": 80,
+        "desired_playback_state": "Playing",
+        "output_mode": "media_with_sensor_overlay",
+        "sensor_template": "",
+        "preview_scale": 120,
+        "media_type": "gif",
+        "media_by_type": {
+          "gif": "C:\\m\\x.gif"
+        },
+        "sensor_theme_id": "oni-apex",
+        "sensor_theme_fps": 5,
+        "theme_overlay_opacity": 0.6
+      }
+    }
+  }
+}

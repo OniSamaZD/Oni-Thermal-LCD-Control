@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+oni-protocol = { path = "../oni-protocol" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 fast_image_resize = { version = "6", features = ["image"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
@@ -14,6 +15,7 @@ thiserror.workspace = true
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }
 serde_json.workspace = true
+tempfile = "3"
 
 [[bench]]
 name = "prepare"

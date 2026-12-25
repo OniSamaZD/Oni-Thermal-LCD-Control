@@ -1,0 +1,15 @@
+[package]
+name = "oni-sensors"
+description = "Read-only hardware sensors: HWiNFO / Afterburner / RTSS / AIDA64 shared memory, NVML, PDH, Core Temp, basic Windows counters; merged by priority"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+quick-xml = "0.37"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101"
+features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Registry"]

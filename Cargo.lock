@@ -644,9 +644,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -2552,6 +2552,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3565,10 +3567,29 @@ dependencies = [
 name = "oni-cli"
 version = "0.3.0"
 dependencies = [
+ "oni-core",
+ "oni-media",
+ "oni-protocol",
+ "oni-sensors",
+ "oni-usb",
+ "serde_json",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "oni-core"
+version = "0.3.0"
+dependencies = [
+ "image",
+ "indexmap",
  "oni-media",
  "oni-protocol",
  "oni-usb",
+ "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3579,7 +3600,9 @@ dependencies = [
  "fast_image_resize",
  "image",
  "jpeg-encoder",
+ "oni-protocol",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.24",
 ]
 
@@ -3592,6 +3615,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "oni-sensors"
+version = "0.3.0"
+dependencies = [
+ "quick-xml 0.37.5",
+ "serde_json",
+ "thiserror 2.0.24",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4076,6 +4109,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quick-xml"
@@ -6329,7 +6371,7 @@ checksum = "a6c2ad15e0e922856ee89afe862b8992334bbe7953adad56cd1199358cb30566"
 dependencies = [
  "bitflags",
  "libc",
- "quick-xml",
+ "quick-xml 0.41.0",
  "x11",
 ]
 
