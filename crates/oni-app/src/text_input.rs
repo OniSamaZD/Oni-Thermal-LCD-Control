@@ -729,10 +729,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("home", Home, Some("TextInput")),
         KeyBinding::new("end", End, Some("TextInput")),
         KeyBinding::new("escape", Escape, Some("TextInput")),
-        KeyBinding::new("secondary-a", SelectAll, Some("TextInput")),
-        KeyBinding::new("secondary-v", Paste, Some("TextInput")),
-        KeyBinding::new("secondary-c", Copy, Some("TextInput")),
-        KeyBinding::new("secondary-x", Cut, Some("TextInput")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
+        KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
+        KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
+        KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
         KeyBinding::new("shift-insert", Paste, Some("TextInput")),
     ]);
+}
+
+#[cfg(test)]
+mod binding_tests {
+    /// gpui's KeyBinding::new panics at start-up on keystrokes it cannot parse without an OS hint
+    /// ("secondary-a" did exactly that on Windows), so every binding string must parse plainly.
+    #[test]
+    fn every_binding_parses_without_os_hint() {
+        let src = include_str!("text_input.rs");
+        let mut n = 0;
+        for line in src.lines().filter(|l| l.trim_start().starts_with("KeyBinding::new(\"")) {
+            let ks = line.split('"').nth(1).unwrap();
+            assert!(gpui::Keystroke::parse(ks).is_ok(), "unparseable key binding {ks}");
+            n += 1;
+        }
+        assert!(n >= 10);
+    }
 }
