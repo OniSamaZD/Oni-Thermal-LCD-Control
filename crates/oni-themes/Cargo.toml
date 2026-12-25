@@ -1,0 +1,31 @@
+[package]
+name = "oni-themes"
+description = "Sensor themes, Studio 2 documents, Display Studio document model, theme/profile packages and the sensor theme renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+thiserror.workspace = true
+regex = "1"
+tiny-skia = "0.12"
+ab_glyph = "0.2"
+rustybuzz = "0.20"
+ttf-parser = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+fast_image_resize = { version = "6", features = ["image"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+getrandom = "0.3"
+sha2.workspace = true
+freetype-rs = { version = "0.36", optional = true }
+
+[features]
+# Text through FreeType (bundled C source), exactly like the Python renderer (Pillow + FreeType hinting).
+# Off by default so the crate also checks for Windows from Linux without a C cross compiler; enable it
+# for the Windows app build.
+freetype = ["dep:freetype-rs"]
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,48 @@
+{
+ "now": "2026-12-25T14:37:05",
+ "cases": [
+  {
+   "id": "oni-cyberpunk-916",
+   "asset_root": "sensor-themes/oni-cyberpunk-916"
+  },
+  {
+   "id": "minimal-oled-686",
+   "asset_root": "sensor-themes/minimal-oled-686"
+  },
+  {
+   "id": "sci-fi-hud-686",
+   "asset_root": "sensor-themes/sci-fi-hud-686"
+  },
+  {
+   "id": "premium-rog-red-cyber-916",
+   "asset_root": "sensor-themes/premium-rog-red-cyber-916"
+  },
+  {
+   "id": "premium-nzxt-ice-686",
+   "asset_root": "sensor-themes/premium-nzxt-ice-686"
+  },
+  {
+   "id": "premium-meg-mechanical-deck-686",
+   "asset_root": "sensor-themes/premium-meg-mechanical-deck-686"
+  },
+  {
+   "id": "premium-chronos-instruments-916",
+   "asset_root": "sensor-themes/premium-chronos-instruments-916"
+  },
+  {
+   "id": "premium-phantom-matrix-686",
+   "asset_root": "sensor-themes/premium-phantom-matrix-686"
+  },
+  {
+   "id": "oni-apex-916",
+   "asset_root": "sensor-themes/oni-apex-916"
+  },
+  {
+   "id": "oni-reactor-686",
+   "asset_root": "sensor-themes/oni-reactor-686"
+  },
+  {
+   "id": "synthetic"
+  }
+ ]
+}
