@@ -88,7 +88,7 @@ pub fn py_float_repr(f: f64) -> String {
     let (mantissa, exp) = sci.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     if !(-4..16).contains(&exp) {
-        let m = if mantissa.contains('.') { mantissa.to_string() } else { mantissa.to_string() };
+        let m = mantissa;
         let sign = if exp < 0 { '-' } else { '+' };
         return format!("{m}e{sign}{:02}", exp.abs());
     }

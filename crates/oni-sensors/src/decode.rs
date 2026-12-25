@@ -2,6 +2,8 @@
 //! each mapping's own header so newer revisions with tail fields still decode; unknown shorter
 //! layouts fail closed.
 
+#![allow(clippy::type_complexity)]
+
 use serde_json::Value as Json;
 
 use crate::model::{SensorDefinition, SensorValue, Value};
@@ -248,11 +250,10 @@ pub fn aida64(text: &str) -> Result<Vec<Record>, PollError> {
                 }
             }
             Ok(Event::End(_)) => {
-                if let Some((tag, at, text, has_children, i)) = stack.pop() {
-                    if !has_children && !stack.is_empty() {
+                if let Some((tag, at, text, has_children, i)) = stack.pop()
+                    && !has_children && !stack.is_empty() {
                         emit(&tag, &at, &text, i, &mut out);
                     }
-                }
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(bad(&e.to_string())),

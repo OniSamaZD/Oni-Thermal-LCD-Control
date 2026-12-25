@@ -3,6 +3,8 @@
 //! [`MediaPipeline`] and feeds the display's [`DisplaySession`]. Reconnects with the user's saved
 //! output when the session fails (the app calls [`DisplayEngine::tick_reconnect`] every 5 s).
 
+#![allow(clippy::type_complexity)]
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -200,12 +202,11 @@ impl DisplayEngine {
     }
 
     fn start_animated(&mut self) -> Result<(), String> {
-        if let Some(s) = &self.scheduler {
-            if s.is_active() {
+        if let Some(s) = &self.scheduler
+            && s.is_active() {
                 s.resume();
                 return Ok(());
             }
-        }
         self.stop_scheduler();
         let path = self.media.clone().ok_or("no media")?;
         let device = self.device_id();

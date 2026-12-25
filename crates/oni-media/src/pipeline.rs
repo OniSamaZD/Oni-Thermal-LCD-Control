@@ -8,6 +8,8 @@
 //!   (LRU bounded by 48 MB and 512 entries);
 //! * video frames: prepared on every call; PID 5302 at Q45 gets the Q44 report correction.
 
+#![allow(clippy::type_complexity)]
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,11 +121,10 @@ impl MediaPipeline {
     fn source(&mut self, path: &Path, rotation: i32) -> Result<Arc<RgbImage>, MediaError> {
         let (p, mtime, size) = Self::file_identity(path)?;
         let key = (p, mtime, size, rotation.rem_euclid(360));
-        if let Some((k, img)) = &self.source {
-            if *k == key {
+        if let Some((k, img)) = &self.source
+            && *k == key {
                 return Ok(img.clone());
             }
-        }
         let img = Arc::new(rotate_quarter(load_photo(path)?, rotation));
         if img.width() as u64 * img.height() as u64 <= SOURCE_CACHE_PIXELS {
             self.source = Some((key, img.clone()));

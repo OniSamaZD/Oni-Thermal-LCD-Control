@@ -205,17 +205,15 @@ pub fn choices(device_id: &str, quality: &str, current_label: Option<&str>) -> V
             }
         }
     }
-    if let Some(current) = current_label {
-        if result.iter().all(|c| c.label != current) {
-            if let Ok(_value) = current.replace("FPS", "").trim().parse::<f64>() {
+    if let Some(current) = current_label
+        && result.iter().all(|c| c.label != current)
+            && let Ok(_value) = current.replace("FPS", "").trim().parse::<f64>() {
                 let limit = ceiling.map(|c| format!("~{c:.0}")).unwrap_or_else(|| "unmeasured".into());
                 result.push(FpsChoice {
                     text: format!("{current} FPS · above measured max ({limit})"), label: current.into(), verified: false,
                     tip: format!("Saved target {current} FPS is above what this panel completed in physical tests ({limit} FPS at {quality}).\nThe LCD will run at its real transport limit; the measured rate is shown separately."),
                 });
             }
-        }
-    }
     result
 }
 

@@ -65,13 +65,11 @@ pub fn parse_probe(text: &str) -> Option<Probe> {
     let line = text.lines().find(|l| l.contains("Stream #") && l.contains("Video:"))?;
     let mut size = None;
     for token in line.split([',', ' ']) {
-        if let Some((w, h)) = token.split_once('x') {
-            if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u32>()) {
-                if w > 0 && h > 0 && size.is_none() {
+        if let Some((w, h)) = token.split_once('x')
+            && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u32>())
+                && w > 0 && h > 0 && size.is_none() {
                     size = Some((w, h));
                 }
-            }
-        }
     }
     let rate = |unit: &str| -> Option<f64> {
         line.split(',').map(str::trim).find(|t| t.ends_with(unit)).and_then(|t| t.trim_end_matches(unit).trim().parse::<f64>().ok()).filter(|f| *f > 0.0)

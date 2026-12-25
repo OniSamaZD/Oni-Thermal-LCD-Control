@@ -102,6 +102,7 @@ impl Source for MemorySource {
 }
 
 /// "Windows Basic": CPU usage, memory usage/total, CPU and GPU model names.
+#[derive(Default)]
 pub struct BasicSource {
     cpu: CpuTimes,
     identity: Option<(String, String)>,
@@ -124,9 +125,6 @@ impl CpuTimes {
     }
 }
 
-impl Default for BasicSource {
-    fn default() -> Self { Self { cpu: CpuTimes::default(), identity: None } }
-}
 
 pub struct SystemInfo {
     pub cpu_idle_total: Option<(u64, u64)>,

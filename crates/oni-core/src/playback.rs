@@ -41,11 +41,10 @@ pub struct FrameScheduler {
 impl FrameScheduler {
     /// Starts immediately. `start_epoch` delays the first frame (display sync).
     pub fn start(mut source: Box<dyn FrameSource>, deliver: Deliver, target_fps: Option<f64>, start_epoch: Option<Instant>, inline_delivery: bool) -> Result<Self, String> {
-        if let Some(f) = target_fps {
-            if !(1.0..=240.0).contains(&f) {
+        if let Some(f) = target_fps
+            && !(1.0..=240.0).contains(&f) {
                 return Err("target_fps outside 1..240".into());
             }
-        }
         let backend = source.backend().to_string();
         let shared = Arc::new(Shared { stop: AtomicBool::new(false), paused: AtomicBool::new(false), slot: Mutex::new((None, false)), cv: Condvar::new(), metrics: Mutex::new(SchedulerMetrics::default()) });
         let deliver = Arc::new(Mutex::new(deliver));

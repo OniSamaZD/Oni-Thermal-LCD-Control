@@ -332,11 +332,10 @@ fn run(shared: Arc<Shared>) {
         if queued {
             deadlines.push(content_deadline.unwrap_or(now));
         }
-        if g.last.is_some() {
-            if let Some(k) = keepalive_deadline {
+        if g.last.is_some()
+            && let Some(k) = keepalive_deadline {
                 deadlines.push(k);
             }
-        }
         let deadline = deadlines.into_iter().min();
         if let Some(deadline) = deadline {
             let wait_started = Instant::now();
@@ -378,16 +377,14 @@ fn run(shared: Arc<Shared>) {
                 g.slot = Some(slot);
             }
         }
-        if frame.is_none() {
-            if let (Some(last), Some(k)) = (g.last.clone(), keepalive_deadline) {
-                if Instant::now() >= k {
+        if frame.is_none()
+            && let (Some(last), Some(k)) = (g.last.clone(), keepalive_deadline)
+                && Instant::now() >= k {
                     // Frames are immutable (no transaction counter), so the cached commit resends the same bytes.
                     frame = Some(last);
                     kind = SendKind::Keepalive;
                     g.metrics.refresh_opportunities += 1;
                 }
-            }
-        }
         let Some(frame) = frame else {
             let mut g2 = shared.cv.wait_while(g, |s| !s.wake && !s.stop).unwrap();
             g2.wake = false;

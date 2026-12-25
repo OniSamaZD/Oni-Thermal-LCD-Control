@@ -1,6 +1,8 @@
 //! `sensors/manager.py`: poll providers independently, merge by priority, drop stale/invalid
 //! readings, deduplicate, and resolve curated semantic aliases (cpu_temp, gpu_usage, fps...).
 
+#![allow(clippy::type_complexity)]
+
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 

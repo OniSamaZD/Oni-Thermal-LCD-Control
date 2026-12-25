@@ -45,11 +45,10 @@ impl DisplaySyncController {
         for t in targets.iter_mut() {
             t.apply(action, true);
         }
-        if action == SyncAction::Stop {
-            if let Some(s) = stop_shared {
+        if action == SyncAction::Stop
+            && let Some(s) = stop_shared {
                 s();
             }
-        }
         true
     }
 }
