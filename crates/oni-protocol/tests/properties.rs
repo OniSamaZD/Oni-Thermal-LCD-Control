@@ -35,6 +35,32 @@ fn synth(w: u16, h: u16, len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+/// Like `synth`, but segment length fields never contain 0xFF, so no false FF D9 marker can appear
+/// (a real JPEG with an APPn of length 0xFFD9 would trip the 5302 EOI scan in Python and Rust alike).
+fn synth_safe(w: u16, h: u16, len: usize, seed: u64) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+    out.extend_from_slice(&h.to_be_bytes());
+    out.extend_from_slice(&w.to_be_bytes());
+    out.extend_from_slice(&[0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
+    let mut rest = len as i64 - out.len() as i64 - 2;
+    let mut r = Lcg::new(seed);
+    while rest > 0 {
+        if rest < 6 {
+            for _ in 0..rest { out.push(r.byte()); }
+            break;
+        }
+        let mut n = (rest.min(60_000) - 4) as usize;
+        if (n + 2) & 0xFF == 0xFF && n > 2 { n -= 1; }
+        out.extend_from_slice(&[0xFF, 0xFE]);
+        out.extend_from_slice(&((n + 2) as u16).to_be_bytes());
+        for _ in 0..n { out.push(r.byte()); }
+        rest -= n as i64 + 4;
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    assert_eq!(out.len(), len);
+    out
+}
+
 fn device_dims(dev: DeviceId) -> (u16, u16) { if dev == PID_5408 { (1920, 462) } else { (1280, 480) } }
 
 #[test]
@@ -70,7 +96,7 @@ proptest! {
     #[test]
     fn encode_validate_roundtrip(dev in arb_device(), len in arb_len(), seed in 0u64..1000) {
         let (w, h) = device_dims(dev);
-        let jpeg = synth(w, h, len, seed);
+        let jpeg = synth_safe(w, h, len, seed);
         let f = encode(dev, &jpeg).unwrap();
         let v = validate(&f);
         prop_assert!(v.valid && v.padding_zero);
@@ -91,7 +117,7 @@ proptest! {
     #[test]
     fn any_single_byte_change_is_rejected(dev in arb_device(), len in arb_len(), seed in 0u64..1000, pick in any::<u64>(), xor in 1u8..=255) {
         let (w, h) = device_dims(dev);
-        let mut f = encode(dev, &synth(w, h, len, seed)).unwrap();
+        let mut f = encode(dev, &synth_safe(w, h, len, seed)).unwrap();
         let total = f.total_bytes();
         let mut at = (pick as usize) % total;
         let wi = f.writes.iter().position(|wr| { if at < wr.len() { true } else { at -= wr.len(); false } }).unwrap();
@@ -103,7 +129,7 @@ proptest! {
     #[test]
     fn truncated_frames_are_rejected(dev in arb_device(), len in arb_len(), seed in 0u64..1000) {
         let (w, h) = device_dims(dev);
-        let mut f = encode(dev, &synth(w, h, len, seed)).unwrap();
+        let mut f = encode(dev, &synth_safe(w, h, len, seed)).unwrap();
         prop_assume!(f.writes.len() > 1);
         f.writes.pop();
         prop_assert!(!validate(&f).valid);
@@ -112,7 +138,7 @@ proptest! {
     #[test]
     fn wrong_dimensions_are_refused(dev in arb_device(), len in 30usize..5000, seed in 0u64..100) {
         let (w, h) = device_dims(dev);
-        let jpeg = synth(w, h + 1, len, seed);
+        let jpeg = synth_safe(w, h + 1, len, seed);
         prop_assert!(matches!(encode(dev, &jpeg), Err(ProtocolError::WrongDimensions(..))));
     }
 
