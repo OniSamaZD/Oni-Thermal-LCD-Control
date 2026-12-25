@@ -820,6 +820,25 @@ pub fn python_json_pretty(value: &Value, indent: usize) -> String {
     out
 }
 
+/// `json.dumps(value, indent=n)` with the default `ensure_ascii=True` (non-ASCII as \\uXXXX escapes).
+pub fn python_json_pretty_ascii(value: &Value, indent: usize) -> String { ascii_escape(&python_json_pretty(value, indent)) }
+
+/// Escape every non-ASCII character as Python's json module does with ensure_ascii (UTF-16 surrogate pairs).
+pub fn ascii_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in c.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{:04x}", unit));
+            }
+        }
+    }
+    out
+}
+
 /// `json.dumps(value, ensure_ascii=False)` without indentation (", " and ": " separators).
 pub fn python_json_compact(value: &Value) -> String {
     let mut out = String::new();

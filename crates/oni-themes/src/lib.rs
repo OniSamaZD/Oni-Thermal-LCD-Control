@@ -8,6 +8,7 @@ pub mod media;
 pub mod migration;
 pub mod package;
 pub mod pil;
+pub mod profiles;
 pub mod py;
 pub mod render;
 pub mod runtime;
