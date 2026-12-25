@@ -21,12 +21,13 @@ pub fn round_half_even(x: f64) -> f64 {
 /// `round(x)` returning an integer.
 pub fn pyround(x: f64) -> i64 { round_half_even(x) as i64 }
 
-/// `round(x, digits)` for the few places that use it (component/template coordinates).
+/// `round(x, digits)`: Python rounds the exact binary value (correctly rounded, ties to even), which is what
+/// Rust's fixed-precision formatting does.
 pub fn round_digits(x: f64, digits: i32) -> f64 {
-    let m = 10f64.powi(digits);
-    let y = x * m;
-    // Python rounds the exact binary value; for the magnitudes used here this matches.
-    round_half_even(y) / m
+    if !x.is_finite() || digits < 0 {
+        return x;
+    }
+    format!("{x:.prec$}", prec = digits as usize).parse().unwrap_or(x)
 }
 
 /// Python truthiness of a JSON value (`bool(value)`).

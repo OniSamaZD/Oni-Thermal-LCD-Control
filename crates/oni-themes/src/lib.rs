@@ -14,6 +14,7 @@ pub mod render;
 pub mod runtime;
 pub mod sensor;
 pub mod store;
+pub mod studio;
 pub mod studio2;
 pub mod text;
 pub mod theme;

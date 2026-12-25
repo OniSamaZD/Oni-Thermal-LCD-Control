@@ -120,7 +120,7 @@ const DYNAMIC_TYPES: [&str; 8] = ["line_graph", "area_graph", "clock", "date", "
 impl SensorThemeRenderer {
     pub fn new(fonts: FontLibrary) -> Self {
         Self {
-            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(0.75), image_cache: Lru::new(32), background_cache: None, smooth_values: HashMap::new(),
+            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), image_cache: Lru::new(32), background_cache: None, smooth_values: HashMap::new(),
             render_times_ms: VecDeque::with_capacity(240), static_layers: Lru::new(128), prefix_cache: None,
             background_cache_hits: 0, image_cache_hits: 0, static_layer_hits: 0, static_prefix_hits: 0, render_count: 0,
         }
