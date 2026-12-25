@@ -396,6 +396,25 @@ const SENSOR_TILES: [(&str, &str, &str, &str, &str); 9] = [
     ("vram", "VRAM", "memory", "vram_used", " GB"),
 ];
 
+/// RAM tile: a load percentage when any provider reports one; otherwise the used amount (Afterburner's
+/// "RAM usage" is in MB) shown in GB, never a megabyte count with a % sign.
+fn ram_tile(values: &[SensorValue], unit: &mut &'static str) -> Option<f32> {
+    let percent = values.iter().find(|s| {
+        let k = s.definition.name.to_ascii_lowercase().replace([' ', '_'], "");
+        s.unit().trim() == "%" && (k.contains("memoryload") || k.contains("memoryusage") || k.contains("ramusage") || k == "ram")
+    });
+    if let Some(n) = percent.and_then(|s| s.value.as_f64()) {
+        *unit = "%";
+        return Some(n as f32);
+    }
+    let s = oni_sensors::resolve_semantic_sensor("ram_usage", values)?;
+    let n = s.value.as_f64()? as f32;
+    let u = s.unit().trim().to_ascii_lowercase();
+    if u == "%" { *unit = "%"; return Some(n); }
+    *unit = " GB";
+    Some(if u == "gb" { n } else { n / 1024.0 })
+}
+
 struct Backend {
     opts_host: Box<dyn DeviceHost>,
     shared: Arc<Shared>,
@@ -1215,11 +1234,14 @@ impl Backend {
         let sample = fresh > self.last_sensor_poll;
         self.last_sensor_poll = fresh.max(self.last_sensor_poll);
         SENSOR_TILES.iter().map(|(key, name, icon, alias, unit)| {
-            let v = oni_sensors::resolve_semantic_sensor(alias, values).and_then(|s| {
-                let n = s.value.as_f64()? as f32;
-                // VRAM is shown in GB; providers report MB or GB
-                Some(if *key == "vram" && (s.unit().eq_ignore_ascii_case("mb") || n > 256.0) { n / 1024.0 } else { n })
-            });
+            let mut unit: &'static str = unit;
+            let v = if *key == "ram" { ram_tile(values, &mut unit) } else {
+                oni_sensors::resolve_semantic_sensor(alias, values).and_then(|s| {
+                    let n = s.value.as_f64()? as f32;
+                    // VRAM is shown in GB; providers report MB or GB
+                    Some(if *key == "vram" && (s.unit().eq_ignore_ascii_case("mb") || n > 256.0) { n / 1024.0 } else { n })
+                })
+            };
             let h = self.history.entry(key).or_default();
             if sample
                 && let Some(n) = v { h.push_back(n); while h.len() > HISTORY { h.pop_front(); } }

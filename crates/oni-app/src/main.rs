@@ -107,6 +107,23 @@ fn open_main_window(cx: &mut App) {
     .detach();
 }
 
+/// Open the window (if needed) and switch to the page with this rail key ("settings", "studio2", ...).
+fn show_page(cx: &mut App, key: String) {
+    let Some(page) = oni_app::app::Page::ALL.into_iter().find(|p| p.key() == key) else { return };
+    open_main_window(cx);
+    cx.spawn(async move |cx| {
+        for _ in 0..50 {
+            let handle = cx.update(|cx| cx.global::<Shell>().window);
+            if let Some(h) = handle {
+                let _ = h.update(cx, |app, _window, cx| app.navigate(page, cx));
+                return;
+            }
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
+    })
+    .detach();
+}
+
 /// Exit for real: stop LCD output gracefully, then the process.
 fn quit(cx: &mut App) {
     // remember where the window was (tray Exit / `--quit` / second-launch quit)
@@ -141,7 +158,11 @@ fn poll(cx: &mut App) {
         match m.as_str() {
             "activate" => open_main_window(cx),
             "quit" => return quit(cx),
-            _ => {}
+            other => {
+                if let Some(key) = other.strip_prefix("page:") {
+                    show_page(cx, key.to_string());
+                }
+            }
         }
     }
     #[cfg(windows)]
@@ -163,9 +184,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let hidden = oni_app::hidden_launch(&args);
     let quit_request = args.iter().any(|a| a == "--quit");
+    // `--page <key>`: open the window on that page (also forwarded to a running ONI)
+    let page_arg = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).cloned();
+    let message = if quit_request { "quit".to_string() } else if let Some(p) = &page_arg { format!("page:{p}") } else { "activate".to_string() };
     let inbox: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = inbox.clone();
-    let instance = match acquire_or_message(&instance_name(), if quit_request { "quit" } else { "activate" }, move |m| sink.lock().unwrap().push(m.to_string())) {
+    let instance = match acquire_or_message(&instance_name(), &message, move |m| sink.lock().unwrap().push(m.to_string())) {
         Ok(Acquire::Primary(guard)) => Some(guard),
         Ok(Acquire::Secondary { .. }) => return, // the running ONI opens its window (or quits)
         Err(_) => None,                          // no single-instance support: still run
@@ -201,6 +225,9 @@ fn main() {
         .detach();
         if !hidden {
             open_main_window(cx);
+            if let Some(p) = page_arg.clone() {
+                show_page(cx, p);
+            }
         }
     });
 }
