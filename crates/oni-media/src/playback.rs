@@ -192,6 +192,9 @@ impl FrameSource for VideoSource {
 
 /// `open_frame_source`: animated GIF/WebP or video; `decode_size` is the LCD size.
 pub fn open_frame_source(path: &Path, looped: bool, decode_size: (u32, u32), output_fps: Option<f64>, cover: Cover) -> Result<Box<dyn FrameSource>, MediaError> {
+    if !path.is_file() {
+        return Err(MediaError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, format!("file not found: {}", path.display()))));
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ANIMATION_EXTENSIONS.contains(&ext.as_str()) {
         let s = AnimationSource::open(path, looped)?;

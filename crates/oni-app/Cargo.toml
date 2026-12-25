@@ -27,3 +27,19 @@ gpui_renderer_wgpu = { version = "0.3.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 smallvec = "1"
 anyhow = "1"
+unicode-segmentation = "1"
+oni-core = { path = "../oni-core" }
+oni-sensors = { path = "../oni-sensors" }
+oni-themes = { path = "../oni-themes" }
+oni-protocol = { path = "../oni-protocol" }
+oni-media = { path = "../oni-media" }
+
+[target.'cfg(windows)'.dependencies]
+oni-usb = { path = "../oni-usb" }
+rfd = { version = "0.18", default-features = false }
+tray-icon = "0.29"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json.workspace = true

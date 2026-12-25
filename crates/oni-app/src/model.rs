@@ -122,7 +122,20 @@ pub enum Command {
     SaveSettings(SettingsState),
     SetResourceMode(String),
     OpenHwinfo, OpenDesigner, OpenLogs, CopyReport, RefreshDiagnostics,
+    /// Save the current state of every display as a named profile (overwrites a profile of that name).
+    SaveProfile(String),
+    RenameProfile(String, String),
+    DeleteProfile(String),
+    /// Stop output on every display (tray "Pause all").
+    PauseAll,
     Quit,
+}
+
+/// Things the model asks the interface to do (status line, open a page).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiEvent {
+    Status(String),
+    Navigate(&'static str),
 }
 
 pub trait UiModel {
@@ -136,6 +149,14 @@ pub trait UiModel {
     fn runtime(&self) -> RuntimeStats;
     fn diagnostics(&self) -> String;
     fn send(&mut self, command: Command);
+    /// Changes whenever anything shown may have changed (the window repaints when it moves).
+    fn generation(&self) -> u64 { 0 }
+    /// Pending interface events (drained).
+    fn take_events(&mut self) -> Vec<UiEvent> { Vec::new() }
+    /// Graceful stop before the process exits: settings saved, LCD sessions closed.
+    fn shutdown(&mut self) {}
+    /// The theme "Edit in Display Studio" opened last, if any.
+    fn editing_theme(&self) -> Option<String> { None }
 }
 
 /// Demo data shaped like a real two-panel setup.

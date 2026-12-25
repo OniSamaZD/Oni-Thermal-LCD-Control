@@ -1,15 +1,46 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! `oni` — the desktop app. `--start-minimized` / `--start-to-tray` start in the background with no
-//! window at all (the tray icon opens it).
+//! `oni` — the desktop app.
+//!
+//! * `--start-minimized` / `--start-to-tray` (Windows startup): LCD output starts, no window is
+//!   created; the tray icon opens it.
+//! * A second launch opens (or raises) the running instance's window instead of starting again.
+//! * `--quit` asks the running instance to exit gracefully (settings saved, LCD sessions closed).
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px, size};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{App, Bounds, Global, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use oni_app::app::OniApp;
-use oni_app::model::MockModel;
+use oni_app::live::{LiveModel, LiveOptions};
+use oni_app::model::{Command, UiModel};
+use oni_core::single_instance::{Acquire, InstanceGuard, acquire_or_message, instance_name};
+
+/// App-wide state: the one backend, the window (if open) and messages from second launches.
+struct Shell {
+    model: LiveModel,
+    window: Option<WindowHandle<OniApp>>,
+    opening: bool,
+    inbox: Arc<Mutex<Vec<String>>>,
+    _instance: Option<InstanceGuard>,
+    #[cfg(windows)]
+    _tray: Option<oni_app::tray::Tray>,
+}
+
+impl Global for Shell {}
 
 fn open_main_window(cx: &mut App) {
+    // raise the existing window when there is one
+    if let Some(handle) = cx.global::<Shell>().window
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return;
+        }
+    if cx.global::<Shell>().opening {
+        return;
+    }
+    let model = cx.global::<Shell>().model.clone();
     let bounds = Bounds::centered(None, size(px(1672.0), px(941.0)), cx);
-    cx.open_window(
+    let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("ONI Thermal LCD Control".into()), appears_transparent: true, traffic_light_position: Some(point(px(12.0), px(12.0))) }),
@@ -18,24 +49,94 @@ fn open_main_window(cx: &mut App) {
             app_id: Some("OniThermalLcd".into()),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| OniApp::new(Box::new(MockModel::demo(None, None)))),
-    )
-    .detach_and_log_err(cx);
+        move |_, cx| cx.new(|cx| { let mut app = OniApp::new(Box::new(model)); app.attach(cx); app }),
+    );
+    cx.global_mut::<Shell>().opening = true;
+    cx.spawn(async move |cx| {
+        let result = opened.await;
+        cx.update(|cx| {
+            let shell = cx.global_mut::<Shell>();
+            shell.opening = false;
+            match result {
+                Ok(handle) => {
+                    shell.window = Some(handle);
+                    cx.activate(true);
+                }
+                Err(e) => eprintln!("could not open the window: {e:#}"),
+            }
+        });
+    })
+    .detach();
+}
+
+/// Exit for real: stop LCD output gracefully, then the process.
+fn quit(cx: &mut App) {
+    let mut model = cx.global::<Shell>().model.clone();
+    model.shutdown();
+    cx.quit();
+}
+
+/// Second launches, tray clicks and menu items.
+fn poll(cx: &mut App) {
+    let messages: Vec<String> = std::mem::take(&mut *cx.global::<Shell>().inbox.lock().unwrap());
+    for m in messages {
+        match m.as_str() {
+            "activate" => open_main_window(cx),
+            "quit" => return quit(cx),
+            _ => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        use oni_app::tray::TrayAction;
+        for action in oni_app::tray::poll() {
+            match action {
+                TrayAction::Open => open_main_window(cx),
+                TrayAction::PauseAll => { let mut m = cx.global::<Shell>().model.clone(); m.send(Command::PauseAll); }
+                TrayAction::Exit => return quit(cx),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = Command::PauseAll;
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let hidden = oni_app::hidden_launch(&args);
+    let quit_request = args.iter().any(|a| a == "--quit");
+    let inbox: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = inbox.clone();
+    let instance = match acquire_or_message(&instance_name(), if quit_request { "quit" } else { "activate" }, move |m| sink.lock().unwrap().push(m.to_string())) {
+        Ok(Acquire::Primary(guard)) => Some(guard),
+        Ok(Acquire::Secondary { .. }) => return, // the running ONI opens its window (or quits)
+        Err(_) => None,                          // no single-instance support: still run
+    };
+    if quit_request {
+        return; // nothing was running
+    }
     application().with_assets(oni_app::icons::Assets).run(move |cx: &mut App| {
         cx.text_system().add_fonts(oni_app::fonts()).ok();
+        oni_app::text_input::bind_keys(cx);
         // Closing the window hides ONI to the tray; only "Exit" (tray / close-button setting) quits.
         cx.set_quit_mode(gpui::QuitMode::Explicit);
-        if hidden {
-            // Background start: LCD output runs, no window is created. The tray icon (engine side) calls
-            // open_main_window when the user asks for it.
-            return;
+        let model = LiveModel::start(LiveOptions::system());
+        cx.set_global(Shell {
+            model,
+            window: None,
+            opening: false,
+            inbox,
+            _instance: instance,
+            #[cfg(windows)]
+            _tray: oni_app::tray::Tray::install().map_err(|e| eprintln!("tray: {e}")).ok(),
+        });
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            cx.update(poll);
+        })
+        .detach();
+        if !hidden {
+            open_main_window(cx);
         }
-        open_main_window(cx);
-        cx.activate(true);
     });
 }

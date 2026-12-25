@@ -1,12 +1,13 @@
 //! The ONI window: navigation rail, banner, page title, window chrome and the page stack.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, AnyElement, App, ClickEvent, Context, FontWeight, Hsla, IntoElement, MouseButton, Render, SharedString, Window, WindowControlArea, anchored, deferred, div, ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, FontWeight, Hsla, IntoElement, MouseButton, Render, SharedString, Window, WindowControlArea, anchored, deferred, div, ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::*, px};
 
 use crate::art;
-use crate::model::{Command, SettingsState, UiModel};
+use crate::model::{Command, SettingsState, UiEvent, UiModel};
+use crate::text_input::TextInput;
 use crate::palette::Palette;
 use crate::ui::{self, Kind, hsla, icon, s, text};
 
@@ -54,6 +55,10 @@ impl Page {
     pub fn rail_index(self) -> Option<usize> { Page::RAIL.iter().position(|(p, ..)| *p == self) }
 }
 
+/// The search fields of the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchBox { Media, Themes }
+
 /// Window-wide interface state.
 pub struct OniApp {
     pub model: Box<dyn UiModel>,
@@ -70,7 +75,13 @@ pub struct OniApp {
     pub studio_tab: usize,
     pub inspector_tab: usize,
     pub status: Option<SharedString>,
+    status_until: Option<Instant>,
     pub maximized: bool,
+    /// Theme picked in Hardware Monitor's "LCD Layouts" (by name).
+    pub monitor_theme: Option<String>,
+    media_search: Option<Entity<TextInput>>,
+    theme_search: Option<Entity<TextInput>>,
+    seen_generation: u64,
 }
 
 impl OniApp {
@@ -78,7 +89,84 @@ impl OniApp {
         let draft = model.settings();
         let palette = Palette::for_theme(&draft.theme_name);
         let selected_display = model.displays().first().map(|d| d.id.clone()).unwrap_or_default();
-        Self { model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0, studio_tab: 0, inspector_tab: 0, status: None, maximized: false }
+        Self {
+            model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0,
+            studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, seen_generation: 0,
+        }
+    }
+
+    /// Live wiring for a real window: search fields and the refresh loop that repaints when the
+    /// engine publishes new state (sensor values, frame rates, connection changes).
+    pub fn attach(&mut self, cx: &mut Context<Self>) {
+        let media = cx.new(|cx| TextInput::new("Search media…", cx));
+        let themes = cx.new(|cx| TextInput::new("Search themes…", cx));
+        for input in [&media, &themes] {
+            cx.observe(input, |this, _, cx| { this.selected_media = 0; this.selected_theme = 0; cx.notify(); }).detach();
+        }
+        self.media_search = Some(media);
+        self.theme_search = Some(themes);
+        self.recolor_inputs(cx);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            if this.update(cx, |app, cx| app.tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn recolor_inputs(&mut self, cx: &mut Context<Self>) {
+        let p = self.palette;
+        for input in [&self.media_search, &self.theme_search].into_iter().flatten() {
+            input.update(cx, |i, cx| { i.set_colors(p.faint.into(), hsla(p.accent, 0.35), p.accent_hi.into()); cx.notify(); });
+        }
+    }
+
+    /// Engine → interface: repaint on new state, show status messages, follow navigation requests.
+    pub fn tick(&mut self, cx: &mut Context<Self>) {
+        let generation = self.model.generation();
+        let mut dirty = generation != self.seen_generation;
+        self.seen_generation = generation;
+        for event in self.model.take_events() {
+            match event {
+                UiEvent::Status(m) => self.flash(m),
+                UiEvent::Navigate(key) => if let Some(page) = Page::from_key(key) { self.navigate(page, cx) },
+            }
+            dirty = true;
+        }
+        if self.status_until.is_some_and(|t| Instant::now() >= t) {
+            self.status = None;
+            self.status_until = None;
+            dirty = true;
+        }
+        if !self.model.displays().iter().any(|d| d.id == self.selected_display) {
+            if let Some(first) = self.model.displays().first() { self.selected_display = first.id.clone(); dirty = true; }
+        }
+        if dirty { cx.notify(); }
+    }
+
+    /// A short status line (bottom right), cleared after a few seconds.
+    pub fn flash(&mut self, message: impl Into<SharedString>) {
+        self.status = Some(message.into());
+        self.status_until = Some(Instant::now() + Duration::from_secs(4));
+    }
+
+    /// Lower-case search text of a field ("" without a live field).
+    pub fn search_text(&self, which: SearchBox, cx: &App) -> String {
+        let input = match which { SearchBox::Media => &self.media_search, SearchBox::Themes => &self.theme_search };
+        input.as_ref().map(|i| i.read(cx).text().trim().to_lowercase()).unwrap_or_default()
+    }
+
+    /// The search field (a real text input in the app; the static look in screenshots).
+    pub fn search_box(&self, which: SearchBox, placeholder: &str) -> AnyElement {
+        let p = self.palette;
+        let input = match which { SearchBox::Media => &self.media_search, SearchBox::Themes => &self.theme_search };
+        match input {
+            Some(i) => div().flex().items_center().gap(ui::s(8.0)).h(ui::s(36.0)).px(ui::s(12.0)).rounded(ui::s(9.0)).border_1().border_color(hsla(p.border, 1.0)).bg(hsla(p.bg, 0.7))
+                .text_size(ui::s(13.0)).text_color(p.text)
+                .child(icon("search", 15.0, p.faint)).child(i.clone()).into_any_element(),
+            None => ui::field(placeholder, "", Some("search"), &p).into_any_element(),
+        }
     }
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -98,8 +186,22 @@ impl OniApp {
     }
 
     pub fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        if let Command::SaveSettings(s) = &command {
-            self.palette = Palette::for_theme(&s.theme_name);
+        match &command {
+            Command::SaveSettings(s) => {
+                self.palette = Palette::for_theme(&s.theme_name);
+                self.recolor_inputs(cx);
+            }
+            Command::CopyReport => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.model.diagnostics()));
+                self.flash("Diagnostics report copied");
+            }
+            Command::Quit => {
+                // graceful: settings saved and LCD sessions closed before the process exits
+                self.model.shutdown();
+                cx.quit();
+                return;
+            }
+            _ => {}
         }
         self.model.send(command);
         cx.notify();
@@ -109,6 +211,7 @@ impl OniApp {
     pub fn set_theme(&mut self, name: &str, cx: &mut Context<Self>) {
         self.draft.theme_name = name.to_string();
         self.palette = Palette::for_theme(name);
+        self.recolor_inputs(cx);
         cx.notify();
     }
 
@@ -228,7 +331,7 @@ impl OniApp {
             .child(btn("win-max", if self.maximized { "win-restore" } else { "win-max" }, WindowControlArea::Max, false).on_click(cx.listener(|this, _, window, cx| { window.zoom_window(); this.maximized = !this.maximized; cx.notify(); })))
             .child(btn("win-close", "win-close", WindowControlArea::Close, true).on_click(cx.listener(|this, _, window, cx| {
                 // "Minimize to tray" (default): the window goes away, LCD output keeps running in the background.
-                if this.model.settings().close_button_behavior == "exit_application" { this.send(Command::Quit, cx); cx.quit(); } else { window.remove_window(); }
+                if this.model.settings().close_button_behavior == "exit_application" { this.send(Command::Quit, cx); } else { window.remove_window(); }
             })))
     }
 
@@ -261,8 +364,71 @@ impl OniApp {
     }
 }
 
+impl OniApp {
+    /// "Classic" layout (Settings → Layout): the older sidebar shell — compact text navigation and a
+    /// plain title bar instead of the artwork banner — around the same pages.
+    fn classic_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let current = self.page.rail_index();
+        let connected = self.model.displays().iter().filter(|d| d.connected).count();
+        let items = Page::RAIL.iter().enumerate().map(|(i, (page, title, _, icon_name))| {
+            let active = Some(i) == current;
+            let page = *page;
+            let hover = hsla(p.panel_2, 0.8);
+            div().id(SharedString::from(format!("cnav-{}", page.key()))).flex().items_center().gap(s(10.0)).h(s(38.0)).pl(s(12.0)).pr(s(8.0)).cursor_pointer()
+                .border_l_2().border_color(if active { Hsla::from(p.accent_hi) } else { gpui::transparent_black() })
+                .when(active, |d| d.bg(hsla(p.accent, 0.16)))
+                .when(!active, |d| d.hover(move |st| st.bg(hover)))
+                .child(icon(icon_name, 16.0, if active { Hsla::from(p.accent_hi) } else { p.muted.into() }))
+                .child(text(*title, 13.5, if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, if active { Hsla::from(p.text) } else { p.muted.into() }).truncate())
+                .on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx)))
+        });
+        div().flex_none().w(s(212.0)).h_full().flex().flex_col().bg(p.panel).border_r_1().border_color(hsla(p.border_soft, 1.0))
+            .child(div().id("cbrand").flex().items_center().gap(s(8.0)).h(s(64.0)).px(s(16.0)).window_control_area(WindowControlArea::Drag)
+                .child(div().text_size(s(26.0)).font_family("Inter Display").font_weight(FontWeight::EXTRA_BOLD).text_color(p.accent_2).child("ONI"))
+                .child(div().flex().flex_col().child(text("Thermal LCD Control", 11.5, FontWeight::MEDIUM, p.text)).child(text(self.model.version().to_string(), 10.5, FontWeight::NORMAL, p.faint))))
+            .child(div().flex().flex_col().gap(s(2.0)).py(s(6.0)).children(items))
+            .child(div().flex_1())
+            .child(div().flex().items_center().gap(s(8.0)).px(s(16.0)).py(s(12.0)).border_t_1().border_color(hsla(p.border_soft, 1.0))
+                .child(div().size(s(8.0)).rounded(s(4.0)).bg(if connected > 0 { p.good } else { p.bad }))
+                .child(text(if connected > 0 { format!("{connected} display(s) connected") } else { "No display connected".to_string() }, 12.0, FontWeight::NORMAL, p.muted).flex_1())
+                .child(ui::icon_button("crail-settings", "settings", 28.0, &p, self.go(Page::Settings, cx))))
+    }
+
+    fn classic_header(&self, actions: Vec<AnyElement>, right: Option<AnyElement>) -> impl IntoElement {
+        let p = self.palette;
+        let (white, accent, subtitle) = self.page.title();
+        let title = if accent.is_empty() { white.to_string() } else { format!("{white} {accent}") };
+        div().id("cheader").flex_none().w_full().flex().items_end().justify_between().gap(s(16.0)).px(s(24.0)).pt(s(18.0)).pb(s(14.0))
+            .border_b_1().border_color(hsla(p.border_soft, 1.0)).window_control_area(WindowControlArea::Drag)
+            .child(div().flex().flex_col().gap(s(4.0)).pr(s(150.0))
+                .child(text(title, 24.0, FontWeight::BOLD, p.text))
+                .child(text(subtitle, 13.0, FontWeight::NORMAL, p.muted))
+                .child(div().flex().gap(s(8.0)).mt(s(8.0)).children(actions)))
+            .children(right)
+    }
+
+    pub fn classic(&self) -> bool { self.draft.classic_layout && self.model.settings().classic_layout }
+}
+
 impl Render for OniApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.classic() {
+            let vp = window.viewport_size();
+            ui::set_scale((f32::from(vp.width) / 1672.0).min(f32::from(vp.height) / 941.0).clamp(0.78, 1.6));
+            let p = self.palette;
+            let (actions, right) = crate::pages::banner_parts(self, cx);
+            let body = crate::pages::render_page(self, window, cx);
+            return div().id("oni-root").size_full().flex().bg(p.bg).font_family("Inter").text_color(p.text).relative()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.open_select.is_some() { this.open_select = None; cx.notify(); } }))
+                .child(self.classic_rail(cx))
+                .child(div().flex_1().h_full().flex().flex_col().min_w_0()
+                    .child(self.classic_header(actions, right))
+                    .child(div().id("page-scroll").flex_1().overflow_y_scroll().px(s(22.0)).pt(s(18.0)).pb(s(24.0)).child(body)))
+                .child(self.chrome(cx))
+                .children(self.status.clone().map(|m| div().absolute().bottom(s(18.0)).right(s(24.0)).px(s(14.0)).py(s(9.0)).rounded(s(10.0)).bg(p.panel_2).border_1().border_color(p.border).text_size(s(13.0)).text_color(p.good).child(m)))
+                .into_any_element();
+        }
         let vp = window.viewport_size();
         let (w, h) = (f32::from(vp.width), f32::from(vp.height));
         ui::set_scale((w / 1672.0).min(h / 941.0).clamp(0.78, 1.6));
@@ -279,6 +445,7 @@ impl Render for OniApp {
                 .child(div().id("page-scroll").flex_1().overflow_y_scroll().px(s(22.0)).pt(s(18.0)).pb(s(24.0)).child(body)))
             .child(self.chrome(cx))
             .children(self.status.clone().map(|m| div().absolute().bottom(s(18.0)).right(s(24.0)).px(s(14.0)).py(s(9.0)).rounded(s(10.0)).bg(p.panel_2).border_1().border_color(p.border).text_size(s(13.0)).text_color(p.good).child(m)))
+            .into_any_element()
     }
 }
 

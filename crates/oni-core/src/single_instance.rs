@@ -34,7 +34,20 @@ impl InstanceGuard {
 
 /// Acquire the instance, or notify the running one. `on_activate` runs on a background thread for
 /// every second launch.
-pub fn acquire_or_notify(name: &str, on_activate: impl Fn() + Send + 'static) -> std::io::Result<Acquire> { imp::acquire_or_notify(name, Box::new(on_activate)) }
+pub fn acquire_or_notify(name: &str, on_activate: impl Fn() + Send + 'static) -> std::io::Result<Acquire> {
+    acquire_or_message(name, "activate", move |m| if m == "activate" { on_activate() })
+}
+
+/// Like [`acquire_or_notify`], but a second launch sends `message` (one short ASCII word such as
+/// "activate" or "quit") and the running instance gets every message it receives.
+pub fn acquire_or_message(name: &str, message: &str, on_message: impl Fn(&str) + Send + 'static) -> std::io::Result<Acquire> {
+    imp::acquire_or_message(name, message, Box::new(on_message))
+}
+
+/// Send one message to a running instance (false when none answers).
+pub fn send_message(name: &str, message: &str) -> bool { imp::send(name, message) }
+
+fn first_word(buf: &[u8]) -> String { String::from_utf8_lossy(buf).split_whitespace().next().unwrap_or("").to_string() }
 
 #[cfg(windows)]
 mod imp {
@@ -48,7 +61,7 @@ mod imp {
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
     fn pipe_name(name: &str) -> String { format!(r"\\.\pipe\{name}") }
 
-    pub fn acquire_or_notify(name: &str, on_activate: Box<dyn Fn() + Send>) -> std::io::Result<Acquire> {
+    pub fn acquire_or_message(name: &str, message: &str, on_message: Box<dyn Fn(&str) + Send>) -> std::io::Result<Acquire> {
         let mname = wide(&format!(r"Local\{name}"));
         let mutex = unsafe { CreateMutexW(null(), 0, mname.as_ptr()) };
         let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -57,16 +70,16 @@ mod imp {
         }
         if already {
             unsafe { CloseHandle(mutex) };
-            return Ok(Acquire::Secondary { notified: notify(name) });
+            return Ok(Acquire::Secondary { notified: send(name, message) });
         }
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let pipe = pipe_name(name);
-        let thread = std::thread::Builder::new().name("oni-activation".into()).spawn(move || serve(&pipe, &stop2, on_activate))?;
+        let thread = std::thread::Builder::new().name("oni-activation".into()).spawn(move || serve(&pipe, &stop2, on_message))?;
         Ok(Acquire::Primary(InstanceGuard { stop, mutex: mutex as isize, thread: Some(thread), name: name.to_string() }))
     }
 
-    fn serve(pipe: &str, stop: &AtomicBool, on_activate: Box<dyn Fn() + Send>) {
+    fn serve(pipe: &str, stop: &AtomicBool, on_message: Box<dyn Fn(&str) + Send>) {
         let wname = wide(pipe);
         while !stop.load(Ordering::SeqCst) {
             let h = unsafe { CreateNamedPipeW(wname.as_ptr(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64, 64, 0, null()) };
@@ -79,8 +92,9 @@ mod imp {
                 let mut buf = [0u8; 64];
                 let mut n = 0u32;
                 unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, null_mut()) };
-                if buf[..n as usize].starts_with(b"activate") {
-                    on_activate();
+                let word = first_word(&buf[..n as usize]);
+                if !word.is_empty() && !stop.load(Ordering::SeqCst) {
+                    on_message(&word);
                 }
             }
             unsafe {
@@ -90,12 +104,12 @@ mod imp {
         }
     }
 
-    pub fn notify(name: &str) -> bool {
+    pub fn send(name: &str, message: &str) -> bool {
         let wname = wide(&pipe_name(name));
         for _ in 0..15 {
             let h = unsafe { CreateFileW(wname.as_ptr(), FILE_GENERIC_WRITE, 0, null(), OPEN_EXISTING, 0, null_mut()) };
             if h != INVALID_HANDLE_VALUE {
-                let msg = b"activate\n";
+                let msg = format!("{message}\n").into_bytes();
                 let mut n = 0u32;
                 let ok = unsafe { WriteFile(h, msg.as_ptr(), msg.len() as u32, &mut n, null_mut()) } != 0;
                 unsafe { CloseHandle(h) };
@@ -109,7 +123,7 @@ mod imp {
     impl Drop for InstanceGuard {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            notify(&self.name); // unblocks ConnectNamedPipe
+            send(&self.name, "stop"); // unblocks ConnectNamedPipe
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
@@ -127,10 +141,12 @@ mod imp {
 
     fn path(name: &str) -> std::path::PathBuf { std::env::temp_dir().join(format!("{name}.sock")) }
 
-    pub fn acquire_or_notify(name: &str, on_activate: Box<dyn Fn() + Send>) -> std::io::Result<Acquire> {
+    pub fn send(name: &str, message: &str) -> bool { UnixStream::connect(path(name)).and_then(|mut s| s.write_all(format!("{message}\n").as_bytes())).is_ok() }
+
+    pub fn acquire_or_message(name: &str, message: &str, on_message: Box<dyn Fn(&str) + Send>) -> std::io::Result<Acquire> {
         let p = path(name);
-        if let Ok(mut s) = UnixStream::connect(&p) {
-            return Ok(Acquire::Secondary { notified: s.write_all(b"activate\n").is_ok() });
+        if UnixStream::connect(&p).is_ok() {
+            return Ok(Acquire::Secondary { notified: send(name, message) });
         }
         let _ = std::fs::remove_file(&p);
         let listener = UnixListener::bind(&p)?;
@@ -144,8 +160,9 @@ mod imp {
                 if let Ok(mut s) = stream {
                     let mut buf = [0u8; 64];
                     let n = s.read(&mut buf).unwrap_or(0);
-                    if buf[..n].starts_with(b"activate") {
-                        on_activate();
+                    let word = first_word(&buf[..n]);
+                    if !word.is_empty() && !stop2.load(Ordering::SeqCst) {
+                        on_message(&word);
                     }
                 }
             }

@@ -3,10 +3,15 @@
 pub mod app;
 pub mod art;
 pub mod icons;
+pub mod live;
+pub mod platform;
 pub mod model;
 pub mod pages;
 pub mod palette;
 pub mod preview;
+pub mod text_input;
+#[cfg(windows)]
+pub mod tray;
 pub mod ui;
 
 use std::borrow::Cow;

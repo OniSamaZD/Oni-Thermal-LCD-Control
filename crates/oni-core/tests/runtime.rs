@@ -143,3 +143,19 @@ fn single_instance_activation() {
     drop(guard);
     assert!(matches!(acquire_or_notify(&name, || {}).unwrap(), Acquire::Primary(_)));
 }
+
+#[test]
+fn second_launch_messages_reach_the_running_instance() {
+    use oni_core::single_instance::*;
+    use std::sync::{Arc, Mutex};
+    let name = format!("oni-msg-test-{}", std::process::id());
+    let got: Arc<Mutex<Vec<String>>> = Arc::default();
+    let g2 = got.clone();
+    let guard = match acquire_or_message(&name, "activate", move |m| g2.lock().unwrap().push(m.to_string())).unwrap() { Acquire::Primary(g) => g, _ => panic!("first launch must own the instance") };
+    match acquire_or_message(&name, "quit", |_| {}).unwrap() { Acquire::Secondary { notified } => assert!(notified), _ => panic!("second launch must not own it") }
+    assert!(send_message(&name, "activate"));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while got.lock().unwrap().len() < 2 && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)); }
+    assert_eq!(*got.lock().unwrap(), vec!["quit".to_string(), "activate".to_string()]);
+    drop(guard);
+}

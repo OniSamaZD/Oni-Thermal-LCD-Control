@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Bounds, Context, Div, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, SharedString, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px};
 
-use crate::app::{OniApp, Page, kind_for};
+use crate::app::{OniApp, Page, SearchBox, kind_for};
 use crate::art;
 use crate::model::{Command, DisplayInfo, MediaKind, OutputMode};
 use crate::palette::{Palette, THEME_NAMES};
@@ -484,12 +484,13 @@ fn media(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
     let filters = ["All", "Images", "Video", "GIF"];
     let lib = app.model.media_library();
-    let shown: Vec<String> = lib.into_iter().filter(|m| match app.media_filter { 1 => MediaKind::from_path(m) == MediaKind::Photo, 2 => MediaKind::from_path(m) == MediaKind::Video, 3 => MediaKind::from_path(m) == MediaKind::Gif, _ => true }).collect();
+    let query = app.search_text(SearchBox::Media, cx);
+    let shown: Vec<String> = lib.into_iter().filter(|m| query.is_empty() || m.to_lowercase().contains(&query)).filter(|m| match app.media_filter { 1 => MediaKind::from_path(m) == MediaKind::Photo, 2 => MediaKind::from_path(m) == MediaKind::Video, 3 => MediaKind::from_path(m) == MediaKind::Gif, _ => true }).collect();
     let names: Vec<String> = app.model.displays().iter().map(|d| d.model.clone()).collect();
     let ids: Vec<String> = app.model.displays().iter().map(|d| d.id.clone()).collect();
     let target = app.display().map(|d| d.model).unwrap_or_default();
     let tools = row()
-        .child(div().flex_1().child(ui::field("Search media…", "", Some("search"), &p)))
+        .child(div().flex_1().child(app.search_box(SearchBox::Media, "Search media…")))
         .child(row().gap(s(6.0)).children(filters.iter().enumerate().map(|(i, f)| chip(SharedString::from(format!("mf-{i}")), f, app.media_filter == i, &p, cx.listener(move |this, _, _, cx| { this.media_filter = i; this.selected_media = 0; cx.notify(); })).flex_none())))
         .child(text("Target", 13.0, FontWeight::SEMIBOLD, p.muted))
         .child(app.select("media-target", &target, names, Some(230.0), cx, move |this, i, _| this.selected_display = ids[i].clone()));
@@ -528,11 +529,12 @@ fn themes(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let filters = ["All", "Built-in", "Custom", "Favorites"];
     let disp = app.display();
     let size = disp.as_ref().map(|d| d.short.clone()).unwrap_or_default();
-    let shown: Vec<_> = all.into_iter().filter(|t| t.size_label == size).filter(|t| match app.theme_filter { 1 => t.builtin, 2 => !t.builtin, 3 => t.favorite, _ => true }).collect();
+    let query = app.search_text(SearchBox::Themes, cx);
+    let shown: Vec<_> = all.into_iter().filter(|t| t.size_label == size).filter(|t| query.is_empty() || t.name.to_lowercase().contains(&query) || t.description.to_lowercase().contains(&query)).filter(|t| match app.theme_filter { 1 => t.builtin, 2 => !t.builtin, 3 => t.favorite, _ => true }).collect();
     let names: Vec<String> = app.model.displays().iter().map(|d| d.model.clone()).collect();
     let ids: Vec<String> = app.model.displays().iter().map(|d| d.id.clone()).collect();
     let tools = row()
-        .child(div().flex_1().child(ui::field("Search themes…", "", Some("search"), &p)))
+        .child(div().flex_1().child(app.search_box(SearchBox::Themes, "Search themes…")))
         .child(row().gap(s(6.0)).children(filters.iter().enumerate().map(|(i, f)| chip(SharedString::from(format!("tf-{i}")), f, app.theme_filter == i, &p, cx.listener(move |this, _, _, cx| { this.theme_filter = i; this.selected_theme = 0; cx.notify(); })).flex_none())))
         .child(text("Display", 13.0, FontWeight::SEMIBOLD, p.muted))
         .child(app.select("theme-target", &disp.map(|d| d.model).unwrap_or_default(), names, Some(230.0), cx, move |this, i, _| { this.selected_display = ids[i].clone(); this.selected_theme = 0; }));
@@ -595,13 +597,13 @@ fn monitor(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let d = app.display();
     let themes: Vec<_> = app.model.themes().into_iter().filter(|t| d.as_ref().is_some_and(|d| d.short == t.size_label)).collect();
     let theme_names: Vec<String> = themes.iter().map(|t| t.name.clone()).collect();
-    let cur_theme = d.as_ref().and_then(|d| d.sensor_theme.clone()).unwrap_or_default();
+    let cur_theme = app.monitor_theme.clone().filter(|t| theme_names.contains(t)).or_else(|| d.as_ref().and_then(|d| d.sensor_theme.clone())).or_else(|| theme_names.first().cloned()).unwrap_or_default();
     let preview_img = themes.iter().find(|t| t.name == cur_theme).or(themes.first()).and_then(|t| preview::theme_preview(t.preview.as_deref(), t.foreground.as_deref(), 900));
     let did = app.selected_display.clone();
     let layouts = panel(&p)
         .child(section_header("LCD Layouts", "studio", &p, vec![]))
         .child(row().child(text("Display", 12.5, FontWeight::SEMIBOLD, p.muted)).child(app.select("mon-display", &d.as_ref().map(|d| d.model.clone()).unwrap_or_default(), names, Some(260.0), cx, move |this, i, _| this.selected_display = ids[i].clone()))
-            .child(text("Theme / layout", 12.5, FontWeight::SEMIBOLD, p.muted)).child(div().flex_1().child(app.select("mon-theme", &cur_theme, theme_names, None, cx, |_, _, _| {}))))
+            .child(text("Theme / layout", 12.5, FontWeight::SEMIBOLD, p.muted)).child(div().flex_1().child(app.select("mon-theme", &cur_theme, theme_names.clone(), None, cx, move |this, i, _| this.monitor_theme = theme_names.get(i).cloned()))))
         .child(div().flex().w_full().h(s(170.0)).flex_none().overflow_hidden().rounded(s(10.0)).bg(gpui::black()).border_1().border_color(hsla(p.border_soft, 1.0)).p(s(8.0)).children(preview_img.map(|i| img(i).w_full().h(s(152.0)).object_fit(ObjectFit::Contain))))
         .child(row().child(text(format!("{cur_theme} · preview uses available cached sensor readings; missing values remain —"), 12.0, FontWeight::NORMAL, p.muted).flex_1())
             .child(button("mon-apply", "Apply to LCD", Some("check"), Kind::Primary, &p, app.cmd(Command::ApplyTheme { display: did.clone(), theme: cur_theme.clone(), over_media: false }, cx)))
