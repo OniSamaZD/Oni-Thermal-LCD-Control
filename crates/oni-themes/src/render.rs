@@ -632,6 +632,8 @@ fn draw_graph(layer: &mut RgbaImage, element: &ThemeElement, sensor: &ResolvedSe
             points = vec![v];
         }
     }
+    // Non-finite readings (a sensor glitch) cannot be placed; Pillow would raise on them.
+    points.retain(|v| v.is_finite());
     if element.smoothing && points.len() > 2 {
         points = (0..points.len()).map(|i| {
             let window = &points[i.saturating_sub(2)..=i];
@@ -652,7 +654,10 @@ fn draw_graph(layer: &mut RgbaImage, element: &ThemeElement, sensor: &ResolvedSe
     }
     let (width, height) = (layer.width() as f64, layer.height() as f64);
     let n = points.len() as f64;
-    let coordinates: Vec<(f64, f64)> = points.iter().enumerate().map(|(i, v)| (i as f64 * (width - 1.0) / (n - 1.0), (height - 1.0) - (v - minimum) / (maximum - minimum) * (height - 1.0))).collect();
+    // Readings far outside a fixed scale are held within 64 graph heights of the plot: the visible
+    // part of such a spike is a near-vertical line either way, and the rasterisers stay bounded.
+    let band = 64.0 * height.max(1.0);
+    let coordinates: Vec<(f64, f64)> = points.iter().enumerate().map(|(i, v)| (i as f64 * (width - 1.0) / (n - 1.0), ((height - 1.0) - (v - minimum) / (maximum - minimum) * (height - 1.0)).clamp(-band, height + band))).collect();
     if element.fill {
         let mut poly = vec![(coordinates[0].0, height - 1.0)];
         poly.extend(coordinates.iter().cloned());
