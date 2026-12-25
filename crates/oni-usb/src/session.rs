@@ -24,7 +24,8 @@ pub trait Link: Send {
     fn write(&mut self, payload: &[u8], timeout_ms: u32) -> Result<usize, UsbError>;
     fn read(&mut self, len: usize, timeout_ms: u32) -> Result<Vec<u8>, UsbError>;
     /// True when the device has unsolicited input waiting (checked with a 1 ms read on WinUSB).
-    fn pending_input(&mut self) -> bool;
+    /// A timeout means "nothing waiting"; other transport errors are returned.
+    fn pending_input(&mut self) -> Result<bool, UsbError>;
     /// Stable identity of the device instance this link was opened on (container + location + path).
     fn generation(&self) -> &str;
     fn close(&mut self);
@@ -95,7 +96,7 @@ impl<F: LinkFactory> Connection<F> {
             }
             let ready = link.read(self.lifecycle.ready_len, self.timeouts.readiness_ms)?;
             validate_ready(self.spec.id, &ready).map_err(|e| UsbError::Safety(e.to_string()))?;
-            if link.pending_input() {
+            if link.pending_input()? {
                 return Err(UsbError::Transport("unexpected response before generated frame".into()));
             }
             Ok(())
@@ -158,11 +159,11 @@ impl<F: LinkFactory> Connection<F> {
             if &ack != expected {
                 return Err(UsbError::Safety("unexpected generated-frame ACK".into()));
             }
-            if link.pending_input() {
+            if link.pending_input()? {
                 return Err(UsbError::Transport("duplicate/extra generated-frame response".into()));
             }
             self.acks += 1;
-        } else if link.pending_input() {
+        } else if link.pending_input()? {
             return Err(UsbError::Transport("unexpected response after PID 5302 generated frame".into()));
         }
         self.frames += 1;

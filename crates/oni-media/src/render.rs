@@ -77,7 +77,8 @@ fn fit_cover(src: &RgbImage, size: (u32, u32), filter: Filter) -> Result<RgbImag
     resize(src, Some((x0, y0, x0 + cw, y0 + ch)), size.0, size.1, filter)
 }
 
-/// `ImageOps.contain`: largest size that fits, aspect kept (may enlarge).
+/// `ImageOps.contain`: largest size that fits, aspect kept (may enlarge). Python's round() rounds
+/// halves to even, so ties_even is used to land on the same pixel size.
 fn contain_size(w: u32, h: u32, size: (u32, u32)) -> (u32, u32) {
     let im_ratio = w as f64 / h as f64;
     let dest_ratio = size.0 as f64 / size.1 as f64;
@@ -85,9 +86,9 @@ fn contain_size(w: u32, h: u32, size: (u32, u32)) -> (u32, u32) {
         return size;
     }
     if im_ratio > dest_ratio {
-        (size.0, ((h as f64 / w as f64) * size.0 as f64).round().max(1.0) as u32)
+        (size.0, ((h as f64 / w as f64) * size.0 as f64).round_ties_even().max(1.0) as u32)
     } else {
-        (((w as f64 / h as f64) * size.1 as f64).round().max(1.0) as u32, size.1)
+        (((w as f64 / h as f64) * size.1 as f64).round_ties_even().max(1.0) as u32, size.1)
     }
 }
 
@@ -123,17 +124,25 @@ pub fn render(src: &RgbImage, size: (u32, u32), opt: &RenderOptions, overlay: Op
             }
         }
     };
-    let b = opt.brightness.min(100);
-    if b != 100 {
-        let f = b as f32 / 100.0;
-        for p in out.iter_mut() {
-            *p = (*p as f32 * f).round().min(255.0) as u8;
-        }
-    }
+    apply_brightness(&mut out, opt.brightness, opt.filter);
     if let Some(layer) = overlay {
         composite(&mut out, layer);
     }
     Ok(out)
+}
+
+/// Brightness 0..=100. The photo path matches Pillow's `ImageEnhance.Brightness` (blend with black,
+/// truncated to u8); the video path matches OpenCV's `cv2.multiply` (saturating, rounded).
+pub(crate) fn apply_brightness(img: &mut RgbImage, brightness: u8, filter: Filter) {
+    let b = brightness.min(100);
+    if b == 100 {
+        return;
+    }
+    let f = b as f32 / 100.0;
+    match filter {
+        Filter::Lanczos => img.iter_mut().for_each(|p| *p = (*p as f32 * f) as u8),
+        Filter::Video => img.iter_mut().for_each(|p| *p = (*p as f32 * f).round_ties_even().min(255.0) as u8),
+    }
 }
 
 /// Straight-alpha "over" (Pillow alpha_composite onto an opaque base).
@@ -153,5 +162,28 @@ fn composite(base: &mut RgbImage, layer: &RgbaImage) {
         for c in 0..3 {
             d[c] = ((s[c] as u32 * a + d[c] as u32 * (255 - a) + 127) / 255) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photo_brightness_truncates_like_pillow() {
+        // values from Pillow: ImageEnhance.Brightness(im).enhance(0.8)
+        let mut img = RgbImage::from_raw(4, 1, vec![100, 101, 255, 3, 7, 9, 250, 199, 1, 50, 51, 52]).unwrap();
+        apply_brightness(&mut img, 80, Filter::Lanczos);
+        assert_eq!(img.as_raw(), &vec![80, 80, 204, 2, 5, 7, 200, 159, 0, 40, 40, 41]);
+    }
+
+    #[test]
+    fn contain_rounds_half_to_even_like_python() {
+        // 5:2 into 4x3 -> height = 2/5*4 = 1.6 -> 2 ; 3 x 2 into 5x5 -> 3.3333 ; tie case: 4x10 into 5x5 -> 2.0
+        assert_eq!(contain_size(5, 2, (4, 3)), (4, 2));
+        // tie: w/h*H = 1/2*5 = 2.5 -> Python round -> 2
+        assert_eq!(contain_size(1, 2, (10, 5)), (2, 5));
+        // tie: 2.5*... 3/2*... height = 2/... = 3.5 -> 4
+        assert_eq!(contain_size(2, 1, (7, 10)), (7, 4));
     }
 }

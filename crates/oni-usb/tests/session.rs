@@ -31,7 +31,7 @@ impl Link for FakeLink {
         if s.bad_ack_once { s.bad_ack_once = false; ack[8] = 2; }
         Ok(ack)
     }
-    fn pending_input(&mut self) -> bool { let s = self.s.lock().unwrap(); self.reads == 1 && s.pending_after_ready }
+    fn pending_input(&mut self) -> Result<bool, UsbError> { let s = self.s.lock().unwrap(); Ok(self.reads == 1 && s.pending_after_ready) }
     fn generation(&self) -> &str { "gen-1" }
     fn close(&mut self) { self.s.lock().unwrap().closed += 1 }
 }
