@@ -453,6 +453,21 @@ impl Studio2Editor {
         }
     }
 
+    /// editor.py create_demo(): the original "Oni-chan Night City" theme for the current display,
+    /// saved to the library with its artwork and opened. Unsaved changes are saved first.
+    pub fn create_demo(&mut self) {
+        if self.dirty && !self.save() { return; }
+        let display = self.display().to_string();
+        let doc = oni_themes::studio2::demo::demo_document(&display);
+        let mut assets = BTreeMap::new();
+        assets.insert(oni_themes::studio2::demo::DEMO_ASSET.to_string(), oni_themes::studio2::demo::demo_art_png(&display));
+        match self.store.save(&doc, &assets, &BTreeMap::new()) {
+            Ok(d) => { let id = d["id"].as_str().unwrap_or("").to_string(); self.load(&id); self.status = "Demo theme created".into(); }
+            Err(e) => self.status = format!("Demo theme: {e}"),
+        }
+        self.touch();
+    }
+
     pub fn duplicate(&mut self) {
         if !self.save() { return; }
         let id = self.doc["id"].as_str().unwrap_or("").to_string();

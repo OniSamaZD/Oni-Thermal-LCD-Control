@@ -57,8 +57,35 @@ pub struct Sensor { pub key: &'static str, pub name: &'static str, pub icon: &'s
 #[derive(Clone, Debug)]
 pub struct ThemeItem { pub id: String, pub name: String, pub size_label: String, pub builtin: bool, pub favorite: bool, pub layers: usize, pub description: String, pub preview: Option<PathBuf>, pub foreground: Option<PathBuf> }
 
+/// One display's settings inside a saved profile (what the Profiles card shows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileDisplay {
+    pub device: String,
+    /// Readable panel name ("Trofeo Vision 9.16 LCD"), not the VID:PID.
+    pub device_name: String,
+    /// "Media" / "Sensor Theme" / "Sensor + Media" / "Off"
+    pub output: String,
+    /// Media file name or sensor theme name ("" when nothing is set).
+    pub source: String,
+    pub fps: String,
+    pub fit: String,
+    pub brightness: u8,
+    pub quality: String,
+}
+
 #[derive(Clone, Debug)]
-pub struct Profile { pub name: String, pub active: bool, pub lines: Vec<String> }
+pub struct Profile { pub name: String, pub active: bool, pub displays: Vec<ProfileDisplay> }
+
+/// An imported `.oniprofile` waiting for the user (compatibility not exact, or it would replace a profile).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingImport {
+    pub name: String,
+    pub source_device: String,
+    pub target_device: String,
+    pub compatibility: String,
+    pub replaces: bool,
+    pub warnings: Vec<String>,
+}
 
 #[derive(Clone, Debug)]
 pub struct SettingsState {
@@ -81,6 +108,15 @@ pub struct SettingsState {
     pub performance_mode: String,
     pub display_sync: bool,
     pub global_brightness: u8,
+    pub remember_window_position: bool,
+    /// With display sync on, a brightness change on one panel moves the other too.
+    pub link_brightness: bool,
+    /// With display sync on, one shared control panel instead of one per display.
+    pub unified_sync_view: bool,
+    /// "stacked" or "side_by_side" (Displays page).
+    pub display_layout: String,
+    /// Classic layout: full navigation sidebar (false = icon rail).
+    pub sidebar_expanded: bool,
 }
 
 impl Default for SettingsState {
@@ -90,6 +126,7 @@ impl Default for SettingsState {
             stale_frame_dropping: true, resume_playback: true, hardware_decode: false, theme_name: "ONI Blue".into(), classic_layout: false,
             effects_enabled: true, motion: String::new(), sensor_interval_ms: 500, close_button_behavior: "minimize_to_tray".into(),
             default_fps: "Auto".into(), default_display_mode: "Fit".into(), performance_mode: "Normal".into(), display_sync: false, global_brightness: 100,
+            remember_window_position: true, link_brightness: false, unified_sync_view: false, display_layout: "stacked".into(), sidebar_expanded: true,
         }
     }
 }
@@ -118,7 +155,9 @@ pub enum Command {
     AddMedia, RemoveMedia(String),
     ApplyTheme { display: String, theme: String, over_media: bool },
     EditTheme(String), NewTheme, ImportTheme, ExportTheme(String), DuplicateTheme(String), DeleteTheme(String), FavoriteTheme(String),
-    ApplyProfile(String), ManageProfiles,
+    ApplyProfile(String),
+    /// Save the current state as a new profile with the next free "Profile N" name.
+    ManageProfiles,
     SaveSettings(SettingsState),
     SetResourceMode(String),
     OpenHwinfo, OpenDesigner, OpenLogs, CopyReport, RefreshDiagnostics,
@@ -126,6 +165,18 @@ pub enum Command {
     SaveProfile(String),
     RenameProfile(String, String),
     DeleteProfile(String),
+    /// Save the current state under a new name (refuses an existing name).
+    CreateProfile(String),
+    /// Copy a profile (source, new name).
+    DuplicateProfile(String, String),
+    /// Portable `.oniprofile` for one display of a profile (save dialog).
+    ExportProfile { name: String, device: String },
+    /// Import a `.oniprofile` onto a display (open dialog).
+    ImportProfile { device: String },
+    /// Accept / reject the pending import (compatibility or replace prompt).
+    ResolveImport(bool),
+    /// Legacy `.onitheme` bundle (every profile) import / export.
+    ImportLegacyProfiles, ExportLegacyProfiles,
     /// Stop output on every display (tray "Pause all").
     PauseAll,
     /// The main window moved / resized / closed: its normal rect (Qt-compatible `[x, y, w, h]`)
@@ -162,6 +213,8 @@ pub trait UiModel {
     fn shutdown(&mut self) {}
     /// The theme "Edit in Display Studio" opened last, if any.
     fn editing_theme(&self) -> Option<String> { None }
+    /// An imported profile waiting for confirmation.
+    fn pending_import(&self) -> Option<PendingImport> { None }
 }
 
 /// Demo data shaped like a real two-panel setup.
@@ -171,6 +224,8 @@ pub struct MockModel {
     pub media: Vec<String>,
     pub themes_dir: Option<PathBuf>,
     pub log: Vec<Command>,
+    pub profiles: Vec<Profile>,
+    pub pending: Option<PendingImport>,
 }
 
 impl MockModel {
@@ -188,7 +243,21 @@ impl MockModel {
                 fps_choices: ["Auto", "1", "2", "5", "10", "15", "20", "30"].map(String::from).to_vec(), quality: "Balanced".into(), brightness: 100, zoom: 1.0, pan: (0, 0), playing: true, preview_fps: 0.5, measured_fps: 34.0,
                 verified_rates: rates(&["1 FPS", "2 FPS", "10 FPS", "15 FPS", "20 FPS"]), max_measured: "max ~34.0 FPS measured", features: features.iter().copied().filter(|f| *f != "Per-frame ACK").collect(), sensor_theme: Some("ONI APEX · 6.86\"".into()) },
         ];
-        Self { settings: SettingsState::default(), displays, media, themes_dir, log: Vec::new() }
+        let pd = |device: &str, device_name: &str, output: &str, source: &str, fps: &str, fit: &str, brightness: u8, quality: &str| ProfileDisplay {
+            device: device.into(), device_name: device_name.into(), output: output.into(), source: source.into(), fps: fps.into(), fit: fit.into(), brightness, quality: quality.into(),
+        };
+        let profiles = vec![
+            Profile { name: "Default".into(), active: true, displays: vec![
+                pd("0416:5408", "Trofeo Vision 9.16 LCD", "Media", "aurora.png", "Auto", "Fit", 100, "Balanced"),
+                pd("0416:5302", "Trofeo Vision LCD 6.86", "Media", "nebula.png", "Auto", "Fill", 100, "Balanced")] },
+            Profile { name: "Gaming".into(), active: false, displays: vec![
+                pd("0416:5408", "Trofeo Vision 9.16 LCD", "Sensor Theme", "ONI APEX", "15", "Fit", 100, "High"),
+                pd("0416:5302", "Trofeo Vision LCD 6.86", "Sensor + Media", "ONI NEXUS over nebula.png", "10", "Fill", 80, "Balanced")] },
+            Profile { name: "Night".into(), active: false, displays: vec![
+                pd("0416:5408", "Trofeo Vision 9.16 LCD", "Media", "city-loop.mp4", "Auto", "Fill", 35, "Low"),
+                pd("0416:5302", "Trofeo Vision LCD 6.86", "Off", "", "Auto", "Fit", 20, "Balanced")] },
+        ];
+        Self { settings: SettingsState::default(), displays, media, themes_dir, log: Vec::new(), profiles, pending: None }
     }
 }
 
@@ -231,12 +300,8 @@ impl UiModel for MockModel {
         }
         out
     }
-    fn profiles(&self) -> Vec<Profile> {
-        vec![
-            Profile { name: "Default".into(), active: true, lines: vec!["0416:5408 · Media · 100% brightness".into(), "0416:5302 · Media · 100% brightness".into()] },
-            Profile { name: "Gaming".into(), active: false, lines: vec!["0416:5408 · Sensor Theme · ONI APEX".into(), "0416:5302 · Sensor + Media · 80% brightness".into()] },
-        ]
-    }
+    fn profiles(&self) -> Vec<Profile> { self.profiles.clone() }
+    fn pending_import(&self) -> Option<PendingImport> { self.pending.clone() }
     fn settings(&self) -> SettingsState { self.settings.clone() }
     fn runtime(&self) -> RuntimeStats { RuntimeStats { cpu_percent: 0.4, memory_mb: 38.6, threads: 9, sessions: 2, workers: 2, decoders: 0, timers: 3, lcd_fps: (0.5, 0.5), preview_fps: (3.0, 3.0) } }
     fn diagnostics(&self) -> String {
@@ -253,7 +318,26 @@ impl UiModel for MockModel {
             Command::SyncDisplays(on) => self.settings.display_sync = *on,
             Command::SetFit(id, fit) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.fit = fit.clone() },
             Command::SetOutput(id, o) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.output = o.clone() },
-            Command::SetBrightness(id, b) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.brightness = *b },
+            Command::SetBrightness(id, b) => {
+                let linked = self.settings.display_sync && self.settings.link_brightness;
+                for d in self.displays.iter_mut().filter(|d| linked || &d.id == id) { d.brightness = *b }
+            }
+            Command::ApplyProfile(n) => for p in &mut self.profiles { p.active = &p.name == n },
+            Command::CreateProfile(n) if !self.profiles.iter().any(|p| &p.name == n) && !n.trim().is_empty() => {
+                let displays = self.profiles.iter().find(|p| p.active).map(|p| p.displays.clone()).unwrap_or_default();
+                for p in &mut self.profiles { p.active = false }
+                self.profiles.push(Profile { name: n.trim().into(), active: true, displays });
+            }
+            Command::DuplicateProfile(src, n) if !self.profiles.iter().any(|p| &p.name == n) => {
+                if let Some(mut p) = self.profiles.iter().find(|p| &p.name == src).cloned() { p.name = n.clone(); p.active = false; self.profiles.push(p) }
+            }
+            Command::RenameProfile(old, new) if !new.trim().is_empty() => if let Some(p) = self.profiles.iter_mut().find(|p| &p.name == old) { p.name = new.trim().into() },
+            Command::DeleteProfile(n) if n != "Default" && self.profiles.len() > 1 => {
+                let was_active = self.profiles.iter().any(|p| &p.name == n && p.active);
+                self.profiles.retain(|p| &p.name != n);
+                if was_active && let Some(p) = self.profiles.first_mut() { p.active = true }
+            }
+            Command::ResolveImport(_) => self.pending = None,
             Command::SetFps(id, f) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.fps = f.clone() },
             Command::SetQuality(id, q) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.quality = q.clone() },
             Command::Zoom(id, z) => if let Some(d) = self.displays.iter_mut().find(|d| &d.id == id) { d.zoom = (d.zoom * z).clamp(0.1, 8.0) },

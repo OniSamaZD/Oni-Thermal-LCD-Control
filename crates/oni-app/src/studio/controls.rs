@@ -156,6 +156,18 @@ pub fn mini(app: &OniApp, id: &str, label: &str, cx: &mut Context<OniApp>, f: im
 pub type MenuItem = (String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>);
 
 pub fn menu(app: &OniApp, id: &str, items: Vec<MenuItem>, width: f32, cx: &mut Context<OniApp>) -> AnyElement {
+    let list = menu_list(app, id, items, width, cx);
+    deferred(anchored().child(div().pt(s(36.0)).child(list))).with_priority(11).into_any_element()
+}
+
+/// Right-click menu at a window position (closes on any click outside it).
+pub fn context_menu(app: &OniApp, id: &str, items: Vec<MenuItem>, at: gpui::Point<gpui::Pixels>, width: f32, cx: &mut Context<OniApp>) -> AnyElement {
+    let list = menu_list(app, id, items, width, cx)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.studio.ds_context = None; cx.notify(); }));
+    deferred(anchored().position(at).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(12).into_any_element()
+}
+
+fn menu_list(app: &OniApp, id: &str, items: Vec<MenuItem>, width: f32, cx: &mut Context<OniApp>) -> gpui::Stateful<gpui::Div> {
     let p = app.palette;
     let rows = items.into_iter().enumerate().map(|(i, (label, f))| {
         let hover = hsla(p.border, 0.9);
@@ -170,12 +182,11 @@ pub fn menu(app: &OniApp, id: &str, items: Vec<MenuItem>, width: f32, cx: &mut C
         } else {
             let f = std::rc::Rc::new(f);
             row = row.text_color(p.text).cursor_pointer().hover(move |st| st.bg(hover)).child(shown)
-                .on_click(cx.listener(move |this, _, window, cx| { this.studio.ds_menu = None; this.studio.s2_menu = false; f(this, window, cx); cx.notify(); }));
+                .on_click(cx.listener(move |this, _, window, cx| { this.studio.ds_menu = None; this.studio.ds_context = None; this.studio.s2_menu = false; f(this, window, cx); cx.notify(); }));
         }
         row
     });
-    let list = div().id(SharedString::from(format!("{id}-menu"))).occlude().p(s(5.0)).rounded(s(10.0)).border_1().border_color(p.border).bg(p.panel_2)
+    div().id(SharedString::from(format!("{id}-menu"))).occlude().p(s(5.0)).rounded(s(10.0)).border_1().border_color(p.border).bg(p.panel_2)
         .shadow(vec![gpui::BoxShadow { color: hsla(p.bg, 0.85), offset: point(px(0.), s(10.0)), blur_radius: s(28.0), spread_radius: px(0.), inset: false }])
-        .w(s(width)).max_h(s(460.0)).overflow_y_scroll().flex().flex_col().children(rows);
-    deferred(anchored().child(div().pt(s(36.0)).child(list))).with_priority(11).into_any_element()
+        .w(s(width)).max_h(s(460.0)).overflow_y_scroll().flex().flex_col().children(rows)
 }

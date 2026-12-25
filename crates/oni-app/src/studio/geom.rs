@@ -80,6 +80,31 @@ pub fn hit_handle(rect: &Rect, view: &View, p: (f64, f64), radius: f64) -> Optio
     })
 }
 
+/// Offset (on-screen px) of the rotation handle above a selection's top edge.
+pub const ROTATE_OFFSET: f64 = 26.0;
+
+/// Rotation handle centre in view pixels for a selection rectangle.
+pub fn rotate_handle_view(rect: &Rect, view: &View) -> (f64, f64) {
+    let r = view.rect_to_view(rect);
+    (r.x + r.w / 2.0, r.y - ROTATE_OFFSET)
+}
+
+/// The rotation handle is under the design point `p`.
+pub fn hit_rotate_handle(rect: &Rect, view: &View, p: (f64, f64), radius: f64) -> bool {
+    let v = view.to_view(p);
+    let (hx, hy) = rotate_handle_view(rect, view);
+    (v.0 - hx).hypot(v.1 - hy) <= radius
+}
+
+/// Angle (degrees, clockwise from "up", -180..=180) of `p` around `center`; snapped to `step`° when given.
+pub fn rotation_angle(center: (f64, f64), p: (f64, f64), step: Option<f64>) -> f64 {
+    let mut a = (p.1 - center.1).atan2(p.0 - center.0).to_degrees() + 90.0;
+    if let Some(st) = step.filter(|s| *s > 0.0) { a = (a / st).round() * st; }
+    while a > 180.0 { a -= 360.0; }
+    while a <= -180.0 { a += 360.0; }
+    (a * 10.0).round() / 10.0
+}
+
 fn round_to(v: f64, step: f64) -> f64 { if step > 1.0 { (v / step).round() * step } else { v } }
 
 /// Display Studio snap rule (`SensorThemeScene.snap_position`): grid first, then the closest edge or centre

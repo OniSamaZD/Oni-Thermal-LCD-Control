@@ -111,6 +111,7 @@ fn top_bar(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
             ("Import theme (.oni2)…".into(), Box::new(|this, _, cx| super::pick_file(this, "Import a Studio 2 theme", cx, |app, path| { app.studio.s2().import(&path); }))),
             ("Export theme (.oni2)…".into(), Box::new(|this, _, cx| { let n = this.studio.s2().name().to_string(); super::pick_save(this, &format!("{n}.oni2"), cx, |app, path| { app.studio.s2().export(&path); }); })),
             ("Duplicate theme".into(), Box::new(|this, _, _| this.studio.s2().duplicate())),
+            ("Create demo theme".into(), Box::new(|this, _, _| this.studio.s2().create_demo())),
             ("Open theme folder".into(), Box::new(|this, _, _| { let f = this.studio.s2().folder(); let s2 = this.studio.s2(); s2.status = f.map(|f| format!("Folder: {}", f.display())).unwrap_or_else(|| "Not saved yet".into()); s2.touch(); })),
             (String::new(), Box::new(|_, _, _| {})),
             ("§ORIENTATION".into(), Box::new(|_, _, _| {})),
@@ -206,7 +207,7 @@ fn canvas_panel(app: &mut OniApp, image: std::sync::Arc<gpui::RenderImage>, w: f
         let boxes: Vec<_> = s2.layers().iter().filter(|l| l["visible"].as_bool().unwrap_or(true)).map(|l| (Studio2Editor::rect(l), l["locked"].as_bool().unwrap_or(false))).collect();
         let sel = s2.selected_layer().map(Studio2Editor::rect);
         let handles = s2.selected_layer().filter(|l| !l["locked"].as_bool().unwrap_or(false)).map(Studio2Editor::rect);
-        let paint = CanvasPaint { design: s2.design_size(), zoom: s2.zoom, pan: (0.0, 0.0), image: Some(image), grid: None, boxes, selected: sel.into_iter().collect(), handles, guides: s2.guides.clone(), marquee: None, target: None };
+        let paint = CanvasPaint { design: s2.design_size(), zoom: s2.zoom, pan: (0.0, 0.0), image: Some(image), grid: None, boxes, selected: sel.into_iter().collect(), handles, guides: s2.guides.clone(), marquee: None, target: None, rotate: None };
         let status = match s2.selected_layer() {
             Some(l) => format!("{} · {}, {} · {} × {}  —  {}", l["name"].as_str().unwrap_or(""), l["x"], l["y"], l["w"], l["h"], s2.status),
             None => s2.status.clone(),

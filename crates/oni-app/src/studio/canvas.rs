@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{Bounds, BorderStyle, Corners, Hsla, IntoElement, Pixels, RenderImage, Styled, canvas, fill, outline, point, px, quad, size};
 
-use super::geom::{Guide, Handle, Rect, View};
+use super::geom::{Guide, Handle, ROTATE_OFFSET, Rect, View};
 use crate::palette::Palette;
 use crate::ui::hsla;
 
@@ -31,6 +31,8 @@ pub struct CanvasPaint {
     pub marquee: Option<Rect>,
     /// alignment target (Display Studio)
     pub target: Option<Rect>,
+    /// rectangle that shows the rotation handle above it (Display Studio)
+    pub rotate: Option<Rect>,
 }
 
 /// View for a canvas area of `bounds` (window pixels).
@@ -107,6 +109,13 @@ pub fn paint_canvas(spec: CanvasPaint, cell: Rc<Cell<Option<Bounds<Pixels>>>>, p
                         let hb = Rect::new(cx - size / 2.0, cy - size / 2.0, size, size);
                         window.paint_quad(quad(r2b(o, &hb), Corners::all(px(2.0)), gpui::white(), px(1.5), p.accent, BorderStyle::Solid));
                     }
+                }
+                if let Some(r) = &spec.rotate {
+                    let v = view.rect_to_view(r);
+                    let (hx, hy) = (v.x + v.w / 2.0, v.y - ROTATE_OFFSET);
+                    window.paint_quad(fill(r2b(o, &Rect::new(hx - 0.5, hy, 1.0, ROTATE_OFFSET)), hsla(p.accent_hi, 0.8)));
+                    let knob = Rect::new(hx - 6.0, hy - 6.0, 12.0, 12.0);
+                    window.paint_quad(quad(r2b(o, &knob), Corners::all(px(6.0)), p.accent_hi, px(2.0), gpui::white(), BorderStyle::Solid));
                 }
                 for g in &spec.guides {
                     let r = match *g {

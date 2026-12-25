@@ -27,7 +27,7 @@ use oni_themes::sensor::{RecordSource, SensorRecord, SensorScalar};
 use oni_themes::store::{SensorThemeStore, StoredTheme};
 use oni_themes::{SensorThemeRenderer, sample_sensor_values};
 
-use crate::model::{Command, DisplayInfo, MediaKind, OutputMode, Profile, RuntimeStats, Sensor, SettingsState, ThemeItem, UiEvent, UiModel};
+use crate::model::{Command, DisplayInfo, MediaKind, OutputMode, PendingImport, Profile, ProfileDisplay, RuntimeStats, Sensor, SettingsState, ThemeItem, UiEvent, UiModel};
 use crate::platform;
 
 // ---------------------------------------------------------------------------------------------
@@ -194,6 +194,8 @@ pub struct Snapshot {
     pub active_themes: HashMap<String, String>,
     /// `window_geometry` when `remember_window_position` is on and it is a full rect.
     pub window_geometry: Option<Vec<i64>>,
+    /// Imported `.oniprofile` waiting for "Import anyway" / "Replace".
+    pub pending_import: Option<PendingImport>,
 }
 
 struct Shared {
@@ -245,6 +247,12 @@ enum Msg {
     AddMedia(Vec<String>),
     ImportTheme(PathBuf),
     ExportTheme(String, PathBuf),
+    /// (profile, device, destination)
+    ExportProfile(String, String, PathBuf),
+    /// (target device, package)
+    ImportProfile(String, PathBuf),
+    ImportLegacyProfiles(PathBuf),
+    ExportLegacyProfiles(PathBuf),
     ThumbsReady,
     /// The window opened (true) or closed / hid to the tray (false).
     UiActive(bool),
@@ -339,6 +347,7 @@ impl UiModel for LiveModel {
     fn diagnostics(&self) -> String { self.snap().diagnostics.clone() }
     fn editing_theme(&self) -> Option<String> { self.snap().editing_theme.clone() }
     fn window_geometry(&self) -> Option<Vec<i64>> { self.snap().window_geometry.clone() }
+    fn pending_import(&self) -> Option<PendingImport> { self.snap().pending_import.clone() }
     fn generation(&self) -> u64 { self.shared.generation.load(Ordering::SeqCst) }
     fn take_events(&mut self) -> Vec<UiEvent> { std::mem::take(&mut *self.shared.events.lock().unwrap()) }
 
@@ -351,6 +360,14 @@ impl UiModel for LiveModel {
             }),
             Command::ImportTheme => self.pick(platform::Pick::ThemePackage, |p| Some(Msg::ImportTheme(p.first()?.clone()))),
             Command::ExportTheme(id) => self.pick(platform::Pick::SaveThemePackage(id.clone()), move |p| Some(Msg::ExportTheme(id, p.first()?.clone()))),
+            Command::ExportProfile { name, device } => {
+                // gui.py: "{safe_filename(name)}_{9.16|6.86}.oniprofile"
+                let file = format!("{}_{}.oniprofile", profiles::safe_filename(&name), if device.ends_with("5408") { "9.16" } else { "6.86" });
+                self.pick(platform::Pick::SaveProfilePackage(file), move |p| Some(Msg::ExportProfile(name, device, p.first()?.clone())))
+            }
+            Command::ImportProfile { device } => self.pick(platform::Pick::ProfilePackage, move |p| Some(Msg::ImportProfile(device, p.first()?.clone()))),
+            Command::ImportLegacyProfiles => self.pick(platform::Pick::LegacyProfiles, |p| Some(Msg::ImportLegacyProfiles(p.first()?.clone()))),
+            Command::ExportLegacyProfiles => self.pick(platform::Pick::SaveLegacyProfiles("ONI Profiles.onitheme".into()), |p| Some(Msg::ExportLegacyProfiles(p.first()?.clone()))),
             Command::OpenLogs => {
                 let dir = app_data_dir().join("logs");
                 let _ = std::fs::create_dir_all(&dir);
@@ -447,6 +464,8 @@ struct Backend {
     editing_theme: Option<String>,
     usage: platform::Usage,
     errors: HashMap<String, String>,
+    /// `.oniprofile` read but not yet saved (compatibility / replace prompt).
+    pending_import: Option<(PendingImport, oni_themes::profiles::profile::ImportedProfile)>,
 }
 
 impl Backend {
@@ -467,7 +486,7 @@ impl Backend {
             thumbs: opts.cache_dir.join("theme-thumbs"), runtime: SensorThemeOutputRuntime::default(), sensors, sensor_interval, sensor_ctl, sensor_factory: Some(opts.sensors), sensor_thread: None,
             ui_active, next_trim: None, trim_step: 0, thumbs_started: false,
             history: HashMap::new(), last_sensor_poll: 0.0, scan_every: opts.scan_every, next_scan: Instant::now() + opts.scan_every, next_heal: Instant::now(),
-            autostart: opts.autostart, global_brightness, editing_theme: None, usage: platform::Usage::default(), errors: HashMap::new(),
+            autostart: opts.autostart, global_brightness, editing_theme: None, usage: platform::Usage::default(), errors: HashMap::new(), pending_import: None,
         };
         b.reload_themes();
         b
@@ -748,7 +767,8 @@ impl Backend {
 
     fn handle(&mut self, cmd: Command) {
         match cmd {
-            Command::SelectDisplay(_) | Command::AddMedia | Command::ChooseMedia(_) | Command::ImportTheme | Command::ExportTheme(_) | Command::OpenHwinfo | Command::OpenDesigner | Command::OpenLogs | Command::CopyReport => {}
+            Command::SelectDisplay(_) | Command::AddMedia | Command::ChooseMedia(_) | Command::ImportTheme | Command::ExportTheme(_)
+            | Command::ExportProfile { .. } | Command::ImportProfile { .. } | Command::ImportLegacyProfiles | Command::ExportLegacyProfiles | Command::OpenHwinfo | Command::OpenDesigner | Command::OpenLogs | Command::CopyReport => {}
             Command::ShowMedia { display, path } => self.show_media(&display, &path),
             Command::Play(d) => self.play(&d),
             Command::Pause(d) => self.pause(&d),
@@ -808,7 +828,11 @@ impl Backend {
             Command::SetFit(d, fit) => self.with_profile(&d, |p| p.fit_mode = fit),
             Command::SetFps(d, fps) => self.with_profile(&d, |p| p.fps = profile_fps(&fps)),
             Command::SetQuality(d, q) => self.with_profile(&d, |p| p.quality = q),
-            Command::SetBrightness(d, b) => self.with_profile(&d, |p| p.brightness = b.min(100) as i64),
+            Command::SetBrightness(d, b) => {
+                // gui.py _sync_brightness: with Display Sync and Link brightness on, every panel follows
+                let targets = if self.settings.display_sync && self.settings.link_brightness { self.engines.keys().cloned().chain(std::iter::once(d.clone())).collect::<std::collections::BTreeSet<_>>().into_iter().collect() } else { vec![d] };
+                for d in targets { self.with_profile(&d, |p| p.brightness = b.min(100) as i64); }
+            }
             Command::SetGlobalBrightness(b) => {
                 self.global_brightness = b.min(100);
                 for d in self.engines.keys().cloned().collect::<Vec<_>>() { self.with_profile(&d, |p| p.brightness = b.min(100) as i64); }
@@ -877,14 +901,46 @@ impl Backend {
                 self.save_profile(&n);
             }
             Command::SaveProfile(name) => self.save_profile(&name),
+            Command::CreateProfile(name) => match profiles::normalize_profile_name(&name) {
+                Ok(n) if self.settings.profiles.contains_key(&n) => self.shared.event(UiEvent::Status(format!("A profile named \"{n}\" already exists"))),
+                Ok(n) => self.save_profile(&n),
+                Err(e) => self.shared.event(UiEvent::Status(e.to_string())),
+            },
             Command::RenameProfile(old, new) => match profiles::rename_profile(&mut self.settings, &old, &new, false) {
-                Ok(n) => { self.dirty(); self.shared.event(UiEvent::Status(format!("Renamed to \"{n}\""))); }
+                Ok(n) => {
+                    // gui.py rename(): the profile's monitor layouts move with it
+                    if let Some(m) = self.settings.monitor_layouts.as_object_mut() && let Some(v) = m.remove(&old) { m.insert(n.clone(), v); }
+                    self.dirty(); self.shared.event(UiEvent::Status(format!("Renamed to \"{n}\"")));
+                }
                 Err(e) => self.shared.event(UiEvent::Status(e.to_string())),
             },
-            Command::DeleteProfile(name) => match profiles::delete_profile(&mut self.settings, &name) {
-                Ok(()) => { self.dirty(); self.shared.event(UiEvent::Status(format!("Profile \"{name}\" deleted"))); }
+            Command::DuplicateProfile(src, new) => match profiles::duplicate_profile(&mut self.settings, &src, &new) {
+                Ok(n) => {
+                    if let Some(m) = self.settings.monitor_layouts.as_object_mut() && let Some(v) = m.get(&src).cloned() { m.insert(n.clone(), v); }
+                    self.dirty(); self.shared.event(UiEvent::Status(format!("Profile \"{n}\" created")));
+                }
                 Err(e) => self.shared.event(UiEvent::Status(e.to_string())),
             },
+            Command::DeleteProfile(name) => {
+                if self.settings.profiles.len() <= 1 {
+                    self.shared.event(UiEvent::Status("The last profile can't be deleted".into()));
+                    return;
+                }
+                match profiles::delete_profile(&mut self.settings, &name) {
+                    Ok(()) => {
+                        if let Some(m) = self.settings.monitor_layouts.as_object_mut() { m.remove(&name); }
+                        if !self.settings.profiles.contains_key(&self.settings.active_profile) && let Some(first) = self.settings.profiles.keys().next().cloned() { self.settings.active_profile = first; }
+                        self.dirty(); self.shared.event(UiEvent::Status(format!("Profile \"{name}\" deleted")));
+                    }
+                    Err(_) if name == "Default" => self.shared.event(UiEvent::Status("The Default profile can't be deleted".into())),
+                    Err(e) => self.shared.event(UiEvent::Status(e.to_string())),
+                }
+            }
+            Command::ResolveImport(accept) => {
+                if let Some((_, imported)) = self.pending_import.take() {
+                    if accept { self.finish_import(imported); } else { self.shared.event(UiEvent::Status("Import cancelled".into())); }
+                }
+            }
             Command::SaveSettings(s) => self.save_settings(s),
             Command::SetResourceMode(m) => {
                 if let Some(mode) = output::resource_mode(&m) {
@@ -900,6 +956,8 @@ impl Backend {
     }
 
     fn save_profile(&mut self, name: &str) {
+        let source_profile = self.settings.active_profile.clone();
+        if source_profile != name && let Some(m) = self.settings.monitor_layouts.as_object_mut() && let Some(v) = m.get(&source_profile).cloned() { m.insert(name.to_string(), v); }
         let devices: Vec<String> = REVIEWED.iter().map(|s| s.id.to_string()).collect();
         let mut result = Ok(String::new());
         for d in devices {
@@ -912,6 +970,123 @@ impl Backend {
             Ok(n) => { self.dirty(); self.shared.event(UiEvent::Status(format!("Profile \"{n}\" saved"))); }
             Err(e) => self.shared.event(UiEvent::Status(e.to_string())),
         }
+    }
+
+    fn settings_dir(&self) -> PathBuf { self.store.path.parent().map(Path::to_path_buf).unwrap_or_else(app_data_dir) }
+
+    fn export_profile(&self, name: &str, device: &str, path: &Path) -> Result<PathBuf, String> {
+        let profile = self.settings.profiles.get(name).and_then(|p| p.get(device)).ok_or("The selected profile has no settings for this display.")?;
+        let layout = self.settings.monitor_layouts.get(name).and_then(|l| l.get(device));
+        oni_themes::profiles::profile::export_profile(
+            path, name, device, &profile.to_value(), layout,
+            self.settings.output_modes.get(device).map(String::as_str).unwrap_or("media"),
+            self.settings.monitor_templates.get(device).map(String::as_str).unwrap_or(""),
+            self.settings.preview_scales.get(device).copied().unwrap_or(100),
+            &format!("ONI Thermal LCD Control {}", env!("CARGO_PKG_VERSION")),
+        ).map_err(|e| e.to_string())
+    }
+
+    fn import_profile(&mut self, device: &str, path: &Path) {
+        use oni_themes::profiles::profile::{Compatibility, import_profile};
+        match import_profile(path, &self.settings_dir().join("profile-assets"), device) {
+            Ok(imported) => {
+                let replaces = self.settings.profiles.contains_key(&imported.name);
+                if imported.compatibility == Compatibility::Exact && !replaces {
+                    self.finish_import(imported);
+                } else {
+                    let pending = PendingImport {
+                        name: imported.name.clone(), source_device: imported.source_device.clone().unwrap_or_else(|| "unknown device".into()), target_device: device.into(),
+                        compatibility: imported.compatibility.as_str().into(), replaces, warnings: imported.warnings.clone(),
+                    };
+                    self.pending_import = Some((pending, imported));
+                }
+            }
+            Err(e) => self.shared.event(UiEvent::Status(format!("Import failed: {e}"))),
+        }
+    }
+
+    /// gui.py import_package() after the prompts: save the record, layout, output mode, template, scale.
+    fn finish_import(&mut self, r: oni_themes::profiles::profile::ImportedProfile) {
+        let dev = r.target_device.clone();
+        let p = DisplayProfile::from_value(&serde_json::Value::Object(r.profile.clone()));
+        let overwrite = self.settings.profiles.contains_key(&r.name);
+        match profiles::save_device_profile(&mut self.settings, &r.name, &dev, &p, overwrite) {
+            Ok(name) => {
+                if let Some(layout) = r.monitor_layout.clone() {
+                    if !self.settings.monitor_layouts.is_object() { self.settings.monitor_layouts = serde_json::json!({}); }
+                    let m = self.settings.monitor_layouts.as_object_mut().expect("object");
+                    let entry = m.entry(name.clone()).or_insert_with(|| serde_json::json!({}));
+                    if !entry.is_object() { *entry = serde_json::json!({}); }
+                    entry.as_object_mut().expect("object").insert(dev.clone(), layout);
+                }
+                self.settings.output_modes.insert(dev.clone(), r.output_mode.clone());
+                self.settings.monitor_templates.insert(dev.clone(), r.sensor_template.clone());
+                self.settings.preview_scales.insert(dev.clone(), r.preview_scale);
+                self.save_now();
+                let notes = if r.warnings.is_empty() { String::new() } else { format!(" — {}", r.warnings.join("; ")) };
+                self.shared.event(UiEvent::Status(format!("Profile \"{name}\" imported{notes}")));
+            }
+            Err(e) => self.shared.event(UiEvent::Status(format!("Import failed: {e}"))),
+        }
+    }
+
+    fn profile_bundle(&self) -> oni_themes::profiles::bundle::ProfileSettings {
+        oni_themes::profiles::bundle::ProfileSettings {
+            active_profile: self.settings.active_profile.clone(),
+            profiles: self.settings.profiles.iter().map(|(n, devs)| (n.clone(), serde_json::Value::Object(devs.iter().map(|(d, p)| (d.clone(), p.to_value())).collect()))).collect(),
+            monitor_layouts: self.settings.monitor_layouts.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn import_legacy(&mut self, path: &Path) {
+        use oni_themes::profiles::bundle::{import_theme, merge_theme};
+        let r = import_theme(path, Some(&self.settings_dir().join("profile-assets").join("legacy"))).and_then(|(data, warnings)| {
+            let mut bundle = self.profile_bundle();
+            merge_theme(&mut bundle, &data)?;
+            Ok((bundle, warnings))
+        });
+        match r {
+            Ok((bundle, warnings)) => {
+                for (name, devs) in &bundle.profiles {
+                    let entry = devs.as_object().into_iter().flatten().map(|(d, v)| (d.clone(), DisplayProfile::from_value(v))).collect();
+                    self.settings.profiles.insert(name.clone(), entry);
+                }
+                self.settings.monitor_layouts = serde_json::Value::Object(bundle.monitor_layouts);
+                self.save_now();
+                let notes = if warnings.is_empty() { String::new() } else { format!(" — {}", warnings.join("; ")) };
+                self.shared.event(UiEvent::Status(format!("Legacy profiles imported{notes}")));
+            }
+            Err(e) => self.shared.event(UiEvent::Status(format!("Import failed: {e}"))),
+        }
+    }
+
+    fn profile_cards(&self) -> Vec<Profile> {
+        let order = self.display_order();
+        self.settings.profiles.iter().map(|(name, devices)| {
+            let mut ids: Vec<&String> = order.iter().filter(|d| devices.contains_key(*d)).collect();
+            ids.extend(devices.keys().filter(|d| !order.contains(d)));
+            Profile {
+                name: name.clone(),
+                active: *name == self.settings.active_profile,
+                displays: ids.into_iter().map(|d| {
+                    let p = &devices[d];
+                    let output = mode_label(&p.output_mode, &p.media).to_string();
+                    let file = std::path::Path::new(&p.media).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let theme = (!p.sensor_theme_id.is_empty()).then(|| self.theme_list.iter().find(|t| t.theme.id == p.sensor_theme_id).map(|t| t.theme.name.clone()).unwrap_or_else(|| p.sensor_theme_id.clone()));
+                    let source = match (p.output_mode.as_str(), theme) {
+                        ("hardware_monitor", Some(t)) => t,
+                        ("media_with_sensor_overlay", Some(t)) if !file.is_empty() => format!("{t} over {file}"),
+                        ("media_with_sensor_overlay", Some(t)) => t,
+                        _ => file,
+                    };
+                    ProfileDisplay {
+                        device: d.clone(),
+                        device_name: REVIEWED.iter().find(|s| s.id.to_string() == *d).map(|s| s.model.to_string()).unwrap_or_else(|| d.clone()),
+                        output, source, fps: p.fps.clone(), fit: p.fit_mode.clone(), brightness: p.brightness.clamp(0, 100) as u8, quality: p.quality.clone(),
+                    }
+                }).collect(),
+            }
+        }).collect()
     }
 
     fn save_settings(&mut self, s: SettingsState) {
@@ -936,6 +1111,12 @@ impl Backend {
         st.default_display_mode = s.default_display_mode.clone();
         st.performance_mode = s.performance_mode.clone();
         st.display_sync = s.display_sync;
+        st.remember_window_position = s.remember_window_position;
+        st.link_brightness = s.link_brightness;
+        // gui.py set_unified_view: only meaningful with sync on
+        st.unified_sync_view = s.unified_sync_view && s.display_sync;
+        st.display_layout = if s.display_layout == "side_by_side" { "side_by_side".into() } else { "stacked".into() };
+        st.sidebar_expanded = s.sidebar_expanded;
         self.sensor_interval.store(self.settings.sensor_interval_ms as u64, Ordering::SeqCst);
         self.sensor_ctl.notify();
         let auto = self.settings.auto_reconnect;
@@ -1104,6 +1285,16 @@ impl Backend {
                 };
                 match r { Ok(p) => self.shared.event(UiEvent::Status(format!("Exported to {}", p.display()))), Err(e) => self.shared.event(UiEvent::Status(e.to_string())) }
             }
+            Msg::ExportProfile(name, device, path) => match self.export_profile(&name, &device, &path) {
+                Ok(p) => self.shared.event(UiEvent::Status(format!("Exported to {}", p.display()))),
+                Err(e) => self.shared.event(UiEvent::Status(format!("Export failed: {e}"))),
+            },
+            Msg::ImportProfile(device, path) => self.import_profile(&device, &path),
+            Msg::ImportLegacyProfiles(path) => self.import_legacy(&path),
+            Msg::ExportLegacyProfiles(path) => match oni_themes::profiles::bundle::export_theme(&path, &self.profile_bundle(), true) {
+                Ok(p) => self.shared.event(UiEvent::Status(format!("Exported to {}", p.display()))),
+                Err(e) => self.shared.event(UiEvent::Status(format!("Export failed: {e}"))),
+            },
             Msg::ThumbsReady => {}
             Msg::UiActive(active) => {
                 if active != self.ui_active {
@@ -1160,11 +1351,8 @@ impl Backend {
             sensors,
             media: self.settings.media_library.clone(),
             themes: self.theme_items(),
-            profiles: self.settings.profiles.iter().map(|(name, devices)| Profile {
-                name: name.clone(),
-                active: *name == self.settings.active_profile,
-                lines: devices.iter().map(|(d, p)| format!("{d} · {} · {}% brightness", mode_label(&p.output_mode, &p.media), p.brightness)).collect(),
-            }).collect(),
+            profiles: self.profile_cards(),
+            pending_import: self.pending_import.as_ref().map(|(p, _)| p.clone()),
             settings: self.settings_state(),
             runtime,
             editing_theme: self.editing_theme.clone(),
@@ -1270,6 +1458,8 @@ impl Backend {
             theme_name: s.theme_name.clone(), classic_layout: s.classic_layout, effects_enabled: s.effects_enabled, motion: s.celestial_motion.clone(),
             sensor_interval_ms: s.sensor_interval_ms.clamp(0, u32::MAX as i64) as u32, close_button_behavior: s.close_button_behavior.clone(), default_fps: s.default_fps.clone(),
             default_display_mode: s.default_display_mode.clone(), performance_mode: s.performance_mode.clone(), display_sync: s.display_sync, global_brightness: self.global_brightness,
+            remember_window_position: s.remember_window_position, link_brightness: s.link_brightness, unified_sync_view: s.unified_sync_view,
+            display_layout: s.display_layout.clone(), sidebar_expanded: s.sidebar_expanded,
         }
     }
 

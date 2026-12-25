@@ -15,7 +15,7 @@ use oni_themes::studio::components::COMPONENTS;
 use oni_themes::{FontLibrary, SensorTheme, ThemeElement};
 use serde_json::Value;
 
-use super::geom::{Guide, Handle, Rect, View, hit_handle, resize_display_studio, snap_display_studio};
+use super::geom::{Guide, Handle, Rect, View, hit_handle, hit_rotate_handle, resize_display_studio, rotation_angle, snap_display_studio};
 
 /// Where preview values come from (`Sample Data` / `Live Sensors` / `Missing Data`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,8 @@ impl PreviewMode {
 enum DragKind {
     Move { anchor: String, starts: Vec<(String, f64, f64, f64, f64)> },
     Resize { id: String, handle: Handle, orig: Rect },
+    /// Rotation handle: the element turns around its centre.
+    Rotate { id: String, center: (f64, f64) },
     Marquee { _additive: bool, base: Vec<String> },
 }
 
@@ -185,7 +187,23 @@ impl DisplayStudioEditor {
         })
     }
 
+    /// Rectangle that shows the rotation handle (one unlocked, visible element selected).
+    pub fn rotatable(&self) -> Option<Rect> {
+        match self.selection.as_slice() { [only] => self.element(only).filter(|e| !e.locked && e.visible).map(Self::rect_of), _ => None }
+    }
+
+    pub fn rotating(&self) -> bool { self.drag.as_ref().is_some_and(|d| matches!(d.kind, DragKind::Rotate { .. })) }
+
     pub fn mouse_down(&mut self, p: (f64, f64), view: &View, additive: bool) {
+        if let [only] = self.selection.as_slice()
+            && let Some(e) = self.element(only).filter(|e| !e.locked && e.visible)
+            && hit_rotate_handle(&Self::rect_of(e), view, p, 8.0) {
+                let r = Self::rect_of(e);
+                let id = e.id.clone();
+                self.doc.begin_interaction();
+                self.drag = Some(Drag { kind: DragKind::Rotate { id, center: (r.x + r.w / 2.0, r.y + r.h / 2.0) }, start: p, current: p, moved: false });
+                return;
+            }
         if let [only] = self.selection.as_slice()
             && let Some(e) = self.element(only).filter(|e| !e.locked && e.visible)
                 && let Some(handle) = hit_handle(&Self::rect_of(e), view, p, 7.0) {
@@ -250,6 +268,14 @@ impl DisplayStudioEditor {
                 }
                 self.doc.preview_changed();
             }
+            DragKind::Rotate { id, center } => {
+                // 15° steps with Snap on; Alt rotates freely
+                let step = (self.snap && !bypass_snap).then_some(15.0);
+                let angle = rotation_angle(*center, p, step);
+                if let Some(e) = self.doc.theme.as_mut().and_then(|t| t.elements.iter_mut().find(|e| &e.id == id)) { e.rotation = angle; }
+                self.status = format!("Rotation {angle:.1}°");
+                self.doc.preview_changed();
+            }
             DragKind::Marquee { base, .. } => {
                 let (x0, y0) = (drag.start.0.min(p.0), drag.start.1.min(p.1));
                 let band = Rect::new(x0, y0, (drag.start.0 - p.0).abs(), (drag.start.1 - p.1).abs());
@@ -306,8 +332,11 @@ impl DisplayStudioEditor {
         }
     }
 
-    pub fn add_component(&mut self, key: &str) {
-        let r = self.doc.insert_component(key, None);
+    pub fn add_component(&mut self, key: &str) { self.add_component_at(key, None) }
+
+    /// Insert a component (dropped from the palette: its top-left at `at`, design pixels).
+    pub fn add_component_at(&mut self, key: &str, at: Option<(f64, f64)>) {
+        let r = self.doc.insert_component(key, at);
         if let Some(ids) = self.report("", r) {
             let name = COMPONENTS.iter().find(|c| c.key == key).map(|c| c.name).unwrap_or("component");
             self.status = format!("Added {name}");

@@ -226,3 +226,58 @@ fn hidden_start_does_no_interface_work() {
     wait("output continues hidden", || host.frames("0416:5408") > frames);
     model.shutdown();
 }
+
+#[test]
+fn profile_management_cards_and_new_settings() {
+    let mut env = start(None);
+    env.model.send(Command::ShowMedia { display: "0416:5408".into(), path: photo() });
+    env.model.send(Command::CreateProfile("Night".into()));
+    wait("created", || env.model.profiles().iter().any(|p| p.name == "Night" && p.active));
+    // the card carries readable per-display settings, not just the VID:PID
+    let night = env.model.profiles().into_iter().find(|p| p.name == "Night").unwrap();
+    let d = night.displays.iter().find(|d| d.device == "0416:5408").expect("9.16 entry");
+    assert_eq!(d.device_name, "Trofeo Vision 9.16 LCD");
+    assert_eq!(d.output, "Media");
+    assert_eq!(d.source, "src.png");
+    assert!(!d.fit.is_empty() && !d.fps.is_empty() && !d.quality.is_empty());
+    // an existing name is refused by "save as new"
+    let before = env.model.profiles().len();
+    env.model.send(Command::CreateProfile("Night".into()));
+    env.model.send(Command::DuplicateProfile("Night".into(), "Night Copy".into()));
+    wait("duplicated", || env.model.profiles().iter().any(|p| p.name == "Night Copy"));
+    assert_eq!(env.model.profiles().len(), before + 1);
+    env.model.send(Command::RenameProfile("Night Copy".into(), "Late".into()));
+    wait("renamed", || env.model.profiles().iter().any(|p| p.name == "Late") && !env.model.profiles().iter().any(|p| p.name == "Night Copy"));
+    // deleting the active profile hands "active" to another one
+    env.model.send(Command::DeleteProfile("Night".into()));
+    wait("deleted", || !env.model.profiles().iter().any(|p| p.name == "Night"));
+    assert_eq!(env.model.profiles().iter().filter(|p| p.active).count(), 1);
+    env.model.send(Command::DeleteProfile("Default".into()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(env.model.profiles().iter().any(|p| p.name == "Default"), "Default stays");
+
+    // the options Python exposes persist
+    let mut s = env.model.settings();
+    s.remember_window_position = false;
+    s.display_sync = true;
+    s.link_brightness = true;
+    s.unified_sync_view = true;
+    s.display_layout = "side_by_side".into();
+    s.sidebar_expanded = false;
+    env.model.send(Command::SaveSettings(s));
+    wait("settings file", || saved(&env.settings)["display_layout"] == "side_by_side");
+    let j = saved(&env.settings);
+    assert_eq!(j["remember_window_position"], false);
+    assert_eq!(j["link_brightness"], true);
+    assert_eq!(j["unified_sync_view"], true);
+    assert_eq!(j["sidebar_expanded"], false);
+    assert_eq!(j["display_sync"], true);
+    let back = env.model.settings();
+    assert!(back.link_brightness && back.unified_sync_view && !back.sidebar_expanded && !back.remember_window_position);
+
+    // sync + link brightness: one slider moves both panels
+    wait("both connected", || env.model.displays().iter().filter(|d| d.connected).count() == 2);
+    env.model.send(Command::SetBrightness("0416:5408".into(), 40));
+    wait("linked brightness", || env.model.displays().iter().all(|d| d.brightness == 40));
+    env.model.shutdown();
+}

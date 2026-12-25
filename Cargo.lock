@@ -3984,6 +3984,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "gpui_renderer_wgpu",

@@ -155,7 +155,13 @@ pub fn banner_parts(app: &mut OniApp, cx: &mut Context<OniApp>) -> (Vec<AnyEleme
         Page::Devices => (vec![b("dv-scan", "Scan for Displays", "refresh", Kind::Primary, Box::new(app.cmd(Command::ScanDisplays, cx))), b("dv-ctl", "Display Controls", "sliders", Kind::Normal, Box::new(app.go(Page::Displays, cx)))], None),
         Page::Media => (vec![b("m-add", "Add Media", "plus-circle", Kind::Primary, Box::new(app.cmd(Command::AddMedia, cx))), b("m-ctl", "Display Controls", "sliders", Kind::Normal, Box::new(app.go(Page::Displays, cx)))], None),
         Page::Themes => (vec![b("t-new", "New Theme", "plus-circle", Kind::Primary, Box::new(app.cmd(Command::NewTheme, cx))), b("t-imp", "Import", "download", Kind::Normal, Box::new(app.cmd(Command::ImportTheme, cx)))], None),
-        Page::Profiles => (vec![b("p-man", "Manage / Import / Export", "profiles", Kind::Primary, Box::new(app.cmd(Command::ManageProfiles, cx)))], None),
+        Page::Profiles => {
+            let device = app.selected_display.clone();
+            (vec![
+                b("p-man", "New Profile", "plus-circle", Kind::Primary, Box::new(app.cmd(Command::ManageProfiles, cx))),
+                b("p-bimp", "Import .oniprofile", "download", Kind::Normal, Box::new(app.cmd(Command::ImportProfile { device }, cx))),
+            ], None)
+        }
         Page::Performance => (Vec::new(), None),
         Page::Settings => {
             let save = cx.listener(|this, _, _, cx| { let d = this.draft.clone(); this.send(Command::SaveSettings(d), cx); this.status = Some("Settings saved".into()); cx.notify(); });
@@ -263,8 +269,19 @@ fn displays(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement {
         .child(text(format!("{gb}%"), 13.0, FontWeight::SEMIBOLD, p.text).w(s(44.0)))
         .child(ui::checkbox("sync", "Sync displays", sync, &p, cx.listener(move |this, _, _, cx| { this.draft.display_sync = !sync; this.send(Command::SyncDisplays(!sync), cx); })))
         .child(button("dc-scan", "Scan for Displays", Some("refresh"), Kind::Normal, &p, app.cmd(Command::ScanDisplays, cx)));
-    let panels: Vec<AnyElement> = app.model.displays().into_iter().map(|d| display_panel(app, &d, w, cx)).collect();
-    any(div().flex().flex_col().gap(s(16.0)).child(bar).children(panels))
+    let all = app.model.displays();
+    // gui.py set_unified_view: with sync on and two displays, one shared panel drives both
+    let unified = sync && app.draft.unified_sync_view && all.len() > 1;
+    let side = app.draft.display_layout == "side_by_side" && !unified && all.len() > 1;
+    let pw = if side { (w - 16.0) / 2.0 } else { w };
+    let shown: Vec<DisplayInfo> = if unified { all.iter().take(1).cloned().collect() } else { all.clone() };
+    let panels: Vec<AnyElement> = shown.into_iter().map(|d| display_panel(app, &d, pw, cx)).collect();
+    let unified_note = unified.then(|| panel(&p).flex_row().items_center().p(s(12.0)).gap(s(10.0))
+        .child(icon("layers", 16.0, p.accent_hi))
+        .child(text("Unified view: these controls drive every synced display.", 13.0, FontWeight::SEMIBOLD, p.text).flex_1())
+        .child(text(all.iter().map(|d| format!("{}: {:.1} FPS", d.short, d.preview_fps)).collect::<Vec<_>>().join(" · "), 12.0, FontWeight::NORMAL, p.muted)));
+    let body = if side { any(div().flex().items_start().gap(s(16.0)).children(panels.into_iter().map(|e| div().flex_1().min_w_0().child(e)))) } else { any(div().flex().flex_col().gap(s(16.0)).children(panels)) };
+    any(div().flex().flex_col().gap(s(16.0)).child(bar).children(unified_note).child(body))
 }
 
 fn display_panel(app: &mut OniApp, d: &DisplayInfo, w: f32, cx: &mut Context<OniApp>) -> AnyElement {
@@ -441,7 +458,9 @@ fn themes(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
                         .child(button("t-dup", "Duplicate", None, Kind::Normal, &p, app.cmd(Command::DuplicateTheme(tid.clone()), cx)).flex_1()))
                     .child(row().gap(s(6.0))
                         .child(button("t-exp", "Export", Some("upload"), Kind::Normal, &p, app.cmd(Command::ExportTheme(tid.clone()), cx)).flex_1())
-                        .child(button("t-del", "Delete", Some("trash"), Kind::Danger, &p, app.cmd(Command::DeleteTheme(tid), cx)).flex_1())))
+                        // Built-in themes ship with ONI and cannot be deleted (Python hides the button too).
+                        .when(!t.builtin, |r| r.child(button("t-del", "Delete", Some("trash"), Kind::Danger, &p, app.cmd(Command::DeleteTheme(tid), cx)).flex_1())))
+                    .when(t.builtin, |d| d.child(text("Built-in theme: duplicate it to make an editable copy.", 11.0, FontWeight::NORMAL, p.faint))))
             }
             None => any(ui::empty_state("No theme selected", "Pick a theme from the gallery.", &p, None)),
         });
@@ -449,16 +468,141 @@ fn themes(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
         .child(div().flex().items_start().gap(s(16.0)).child(panel(&p).flex_1().child(section_header("Gallery", "grid", &p, vec![])).child(grid)).child(detail)))
 }
 
+fn unique_copy_name(base: &str, taken: &[String]) -> String {
+    let first = format!("{base} Copy");
+    if !taken.contains(&first) { return first; }
+    (2..).map(|i| format!("{base} Copy {i}")).find(|n| !taken.contains(n)).unwrap()
+}
+
+/// Profiles (gui.py ProfileManagerDialog): one card per profile with every display's settings, and
+/// real management — save as new, save over, rename, duplicate, delete, apply, `.oniprofile`
+/// import / export per display and the legacy `.onitheme` bundle.
 fn profiles(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
-    any(div().flex().flex_wrap().gap(s(16.0)).children(app.model.profiles().into_iter().map(|pr| {
+    let list = app.model.profiles();
+    let names: Vec<String> = list.iter().map(|x| x.name.clone()).collect();
+    let count = list.len();
+    let disp = app.display();
+    let target = app.selected_display.clone();
+    let model_names: Vec<String> = app.model.displays().iter().map(|d| d.model.clone()).collect();
+    let ids: Vec<String> = app.model.displays().iter().map(|d| d.id.clone()).collect();
+
+    // --- manager bar
+    let save_new = cx.listener(|this, _, _, cx| {
+        let name = this.profile_name.as_ref().map(|i| i.read(cx).text().trim().to_string()).unwrap_or_default();
+        if name.is_empty() { this.flash("Type a name for the new profile"); cx.notify(); return; }
+        this.send(Command::CreateProfile(name), cx);
+        if let Some(i) = this.profile_name.clone() { i.update(cx, |i, cx| i.set_text("", cx)); }
+    });
+    let t2 = target.clone();
+    let manager = panel(&p).child(section_header("Profile Manager", "profiles", &p, vec![]))
+        .child(text("A profile stores every display's media or sensor theme, output mode, frame rate, fit, brightness and quality.", 12.0, FontWeight::NORMAL, p.muted))
+        .child(row().gap(s(8.0))
+            .child(app.input_box(app.profile_name.as_ref(), "New profile name…", "", Some("profiles")))
+            .child(button("p-new", "Save Current as New", Some("plus-circle"), Kind::Primary, &p, save_new))
+            .child(button("p-auto", "Quick Save", Some("check"), Kind::Normal, &p, app.cmd(Command::ManageProfiles, cx))))
+        .child(row().gap(s(8.0))
+            .child(text("Target display", 12.0, FontWeight::SEMIBOLD, p.muted))
+            .child(app.select("p-target", &disp.map(|d| d.model).unwrap_or_default(), model_names, Some(230.0), cx, move |this, i, _| { this.selected_display = ids[i].clone(); }))
+            .child(button("p-imp", "Import .oniprofile", Some("download"), Kind::Normal, &p, app.cmd(Command::ImportProfile { device: t2 }, cx)))
+            .child(div().flex_1())
+            .child(button("p-leg-imp", "Legacy .onitheme…", Some("download"), Kind::Normal, &p, app.cmd(Command::ImportLegacyProfiles, cx)))
+            .child(button("p-leg-exp", "Export all (.onitheme)", Some("upload"), Kind::Normal, &p, app.cmd(Command::ExportLegacyProfiles, cx))));
+
+    // --- pending import prompt (gui.py "Profile compatibility" / "Replace profile")
+    let pending = app.model.pending_import().map(|pi| {
+        let target_name = app.model.displays().iter().find(|d| d.id == pi.target_device).map(|d| d.model.clone()).unwrap_or(pi.target_device.clone());
+        let mut body = String::new();
+        if pi.compatibility != "exact" {
+            body.push_str(&format!("Compatibility: {}. This profile was created for {}; your selected display is {}. Crop, zoom, positioning, sensor layout and media framing may need adjustment.", pi.compatibility, pi.source_device, target_name));
+        }
+        if pi.replaces { if !body.is_empty() { body.push(' '); } body.push_str(&format!("A profile named \"{}\" already exists and will be replaced for this display.", pi.name)); }
+        panel(&p).border_color(hsla(p.warn, 0.7)).bg(hsla(p.warn, 0.08))
+            .child(row().child(icon("download", 16.0, p.warn)).child(text(format!("Import \"{}\"?", pi.name), 15.0, FontWeight::SEMIBOLD, p.text)))
+            .child(text(body, 12.5, FontWeight::NORMAL, p.muted))
+            .children(pi.warnings.iter().map(|w| text(format!("• {w}"), 12.0, FontWeight::NORMAL, p.faint)))
+            .child(row().child(div().flex_1())
+                .child(button("p-imp-no", "Cancel", None, Kind::Normal, &p, app.cmd(Command::ResolveImport(false), cx)))
+                .child(button("p-imp-yes", if pi.replaces { "Import and Replace" } else { "Import Anyway" }, Some("check"), Kind::Primary, &p, app.cmd(Command::ResolveImport(true), cx))))
+    });
+
+    // --- cards
+    let kv = move |k: &str, v: String| div().flex().flex_col().gap(s(2.0)).flex_1().min_w_0().child(text(k.to_string(), 10.0, FontWeight::BOLD, p.faint)).child(text(v, 12.5, FontWeight::SEMIBOLD, p.text).truncate());
+    let cards: Vec<AnyElement> = list.into_iter().map(|pr| {
         let name = pr.name.clone();
-        panel(&p).w(s(420.0)).when(pr.active, |d| d.border_color(hsla(p.accent_hi, 0.8)))
-            .child(row().child(icon("profiles", 16.0, p.accent_hi)).child(text(pr.name.clone(), 16.0, FontWeight::SEMIBOLD, p.text)).child(div().flex_1())
-                .when(pr.active, |r| r.child(text("ACTIVE", 11.0, FontWeight::BOLD, p.accent_hi))))
-            .children(pr.lines.iter().map(|l| text(l.clone(), 12.5, FontWeight::NORMAL, p.muted)))
-            .child(row().child(div().flex_1()).child(button(SharedString::from(format!("apply-{name}")), "Apply", Some("check"), kind_for(!pr.active), &p, app.cmd(Command::ApplyProfile(name.clone()), cx))))
-    })))
+        let renaming = app.renaming_profile.as_deref() == Some(name.as_str());
+        let confirming = app.confirm_delete.as_deref() == Some(name.as_str());
+        let title: AnyElement = if renaming {
+            let (n1, n2) = (name.clone(), name.clone());
+            any(row().flex_1().gap(s(6.0))
+                .child(app.input_box(app.profile_rename.as_ref(), "Profile name", &name, None))
+                .child(button(SharedString::from(format!("ren-ok-{n1}")), "Save", Some("check"), Kind::Primary, &p, cx.listener(move |this, _, _, cx| {
+                    let new = this.profile_rename.as_ref().map(|i| i.read(cx).text().trim().to_string()).unwrap_or_default();
+                    this.renaming_profile = None;
+                    if !new.is_empty() && new != n1 { this.send(Command::RenameProfile(n1.clone(), new), cx); }
+                    cx.notify();
+                })))
+                .child(button(SharedString::from(format!("ren-no-{n2}")), "", Some("x"), Kind::Flat, &p, cx.listener(|this, _, _, cx| { this.renaming_profile = None; cx.notify(); }))))
+        } else {
+            any(row().flex_1().child(icon("profiles", 16.0, p.accent_hi)).child(text(pr.name.clone(), 16.0, FontWeight::SEMIBOLD, p.text).truncate())
+                .child(text(format!("{} display{}", pr.displays.len(), if pr.displays.len() == 1 { "" } else { "s" }), 11.5, FontWeight::NORMAL, p.faint)))
+        };
+        let header = row().child(title).when(pr.active, |r| r.child(div().flex_none().px(s(8.0)).py(s(2.0)).rounded(s(6.0)).bg(hsla(p.accent, 0.2)).child(text("ACTIVE", 10.5, FontWeight::BOLD, p.accent_hi))));
+        let rows = pr.displays.iter().map(|d| {
+            let fps = if d.fps == "Auto" || d.fps.is_empty() { "Auto".to_string() } else { format!("{} FPS", d.fps) };
+            let exp_id = SharedString::from(format!("p-exp-{name}-{}", d.device));
+            let short = if d.device.ends_with("5408") { "9.16\"" } else { "6.86\"" };
+            card(&p).p(s(10.0)).gap(s(8.0))
+                .child(row().gap(s(8.0))
+                    .child(icon("monitor", 15.0, p.accent_hi))
+                    .child(text(d.device_name.clone(), 13.0, FontWeight::SEMIBOLD, p.text).flex_1().truncate())
+                    .child(tag(&d.output, &p))
+                    .child(button(exp_id, &format!("Export {short}"), Some("upload"), Kind::Flat, &p, app.cmd(Command::ExportProfile { name: name.clone(), device: d.device.clone() }, cx))))
+                .child(row().gap(s(10.0)).items_start()
+                    .child(kv(if d.output == "Sensor Theme" { "THEME" } else if d.output == "Sensor + Media" { "THEME / MEDIA" } else { "MEDIA" }, if d.source.is_empty() { "—".into() } else { d.source.clone() }).flex_grow(2.0).max_w(s(190.0)))
+                    .child(kv("FPS", fps)).child(kv("FIT", d.fit.clone())).child(kv("BRIGHTNESS", format!("{}%", d.brightness))).child(kv("QUALITY", d.quality.clone())))
+        }).collect::<Vec<_>>();
+        let (na, ns, nr, nd, nx) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+        let copy = unique_copy_name(&name, &names);
+        let can_delete = count > 1 && name != "Default";
+        let footer = row().gap(s(6.0))
+            .child(button(SharedString::from(format!("apply-{na}")), if pr.active { "Applied" } else { "Apply" }, Some("check"), kind_for(!pr.active), &p, app.cmd(Command::ApplyProfile(na.clone()), cx)))
+            .child(button(SharedString::from(format!("save-{ns}")), "Save Current", Some("download"), Kind::Normal, &p, app.cmd(Command::SaveProfile(ns.clone()), cx)))
+            .child(button(SharedString::from(format!("ren-{nr}")), "Rename", None, Kind::Normal, &p, cx.listener(move |this, _, window, cx| {
+                this.renaming_profile = Some(nr.clone());
+                this.confirm_delete = None;
+                if let Some(i) = this.profile_rename.clone() {
+                    i.update(cx, |i, cx| i.set_text(nr.clone(), cx));
+                    let h = gpui::Focusable::focus_handle(i.read(cx), cx);
+                    window.focus(&h, cx);
+                }
+                cx.notify();
+            })))
+            .child(button(SharedString::from(format!("dup-{nd}")), "Duplicate", Some("copy"), Kind::Normal, &p, app.cmd(Command::DuplicateProfile(nd.clone(), copy), cx)))
+            .child(div().flex_1())
+            .when(can_delete, |r| r.child(button(SharedString::from(format!("del-{nx}")), if confirming { "Confirm Delete" } else { "Delete" }, Some("trash"), Kind::Danger, &p, cx.listener(move |this, _, _, cx| {
+                if this.confirm_delete.as_deref() == Some(nx.as_str()) {
+                    this.confirm_delete = None;
+                    this.send(Command::DeleteProfile(nx.clone()), cx);
+                } else {
+                    this.confirm_delete = Some(nx.clone());
+                    this.flash(format!("Click Delete again to remove \"{nx}\""));
+                }
+                cx.notify();
+            }))));
+        let note = if confirming && pr.active { Some("This is the active profile; another profile becomes active.") } else if !can_delete && name == "Default" { Some("The Default profile can't be deleted.") } else if count <= 1 { Some("The last profile can't be deleted.") } else { None };
+        any(panel(&p).w(s(600.0)).gap(s(10.0)).when(pr.active, |d| d.border_color(hsla(p.accent_hi, 0.8)))
+            .child(header)
+            .children(rows)
+            .child(footer)
+            .children(note.map(|n| text(n, 11.0, FontWeight::NORMAL, p.faint))))
+    }).collect();
+    let body = if cards.is_empty() {
+        any(ui::empty_state("No profiles yet", "Save the current display setup as a profile above.", &p, None))
+    } else {
+        any(div().flex().flex_wrap().gap(s(16.0)).children(cards))
+    };
+    any(div().flex().flex_col().gap(s(16.0)).child(manager).children(pending).child(body))
 }
 
 fn monitor(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
@@ -549,9 +693,20 @@ fn settings(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
         .child(field("Close button", app.select("set-close", close_label, vec!["Minimize to tray".into(), "Exit application".into()], None, cx, |this, i, _| this.draft.close_button_behavior = if i == 0 { "minimize_to_tray".into() } else { "exit_application".into() })))
         .child(field("Default output FPS", app.select("set-dfps", &d.default_fps, ["Auto", "1", "2", "5", "10", "15", "30"].map(String::from).to_vec(), None, cx, |this, i, _| this.draft.default_fps = ["Auto", "1", "2", "5", "10", "15", "30"][i].into())))
         .child(field("Default media fit", app.select("set-dfit", &d.default_display_mode, ["Fit", "Fill", "Stretch", "Center"].map(String::from).to_vec(), None, cx, |this, i, _| this.draft.default_display_mode = ["Fit", "Fill", "Stretch", "Center"][i].into())));
+    let layout_label = if d.display_layout == "side_by_side" { "Side by side" } else { "Stacked" };
+    let sync_note = if d.display_sync { "Display Sync is on: playback commands go to every display." } else { "Unified view and linked brightness take effect while Display Sync is on." };
+    let window = panel(&p).flex_1().child(section_header("Window & Display Controls", "monitor", &p, vec![]))
+        .child(toggle!("set-rwp", "Remember window position", remember_window_position))
+        .child(toggle!("set-sbx", "Expanded sidebar (Classic layout)", sidebar_expanded))
+        .child(field("Display controls layout", app.select("set-dlay", layout_label, vec!["Stacked".into(), "Side by side".into()], None, cx, |this, i, _| this.draft.display_layout = if i == 1 { "side_by_side".into() } else { "stacked".into() })))
+        .child(toggle!("set-sync", "Sync displays", display_sync))
+        .child(toggle!("set-uni", "Unified view (one control panel while synced)", unified_sync_view))
+        .child(toggle!("set-lb", "Link brightness (while synced)", link_brightness))
+        .child(text(sync_note, 11.0, FontWeight::NORMAL, p.faint));
     any(div().flex().flex_col().gap(s(16.0))
         .child(div().flex().items_start().gap(s(16.0)).child(general).child(playback))
-        .child(div().flex().items_start().gap(s(16.0)).child(appearance).child(defaults)))
+        .child(div().flex().items_start().gap(s(16.0)).child(appearance).child(defaults))
+        .child(div().flex().items_start().gap(s(16.0)).child(window).child(div().flex_1())))
 }
 
 fn diagnostics(app: &mut OniApp) -> AnyElement {

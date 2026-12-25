@@ -81,6 +81,13 @@ pub struct OniApp {
     pub monitor_theme: Option<String>,
     media_search: Option<Entity<TextInput>>,
     theme_search: Option<Entity<TextInput>>,
+    /// Profiles page: name for "Save current as new" and the inline rename field.
+    pub profile_name: Option<Entity<TextInput>>,
+    pub profile_rename: Option<Entity<TextInput>>,
+    /// Profile whose card shows the rename field.
+    pub renaming_profile: Option<String>,
+    /// Profile whose Delete was clicked once (second click deletes).
+    pub confirm_delete: Option<String>,
     seen_generation: u64,
     /// Window geometry waiting to be saved (sent once the window has stopped moving).
     pending_geometry: Option<(Vec<i64>, bool, Instant)>,
@@ -95,7 +102,7 @@ impl OniApp {
         let selected_display = model.displays().first().map(|d| d.id.clone()).unwrap_or_default();
         Self {
             model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0,
-            studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, seen_generation: 0, pending_geometry: None,
+            studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, profile_name: None, profile_rename: None, renaming_profile: None, confirm_delete: None, seen_generation: 0, pending_geometry: None,
             studio: Default::default(),
         }
     }
@@ -110,6 +117,11 @@ impl OniApp {
         }
         self.media_search = Some(media);
         self.theme_search = Some(themes);
+        let pname = cx.new(|cx| TextInput::new("New profile name…", cx));
+        let rename = cx.new(|cx| TextInput::new("Profile name", cx));
+        cx.observe(&pname, |_, _, cx| cx.notify()).detach();
+        self.profile_name = Some(pname);
+        self.profile_rename = Some(rename);
         self.recolor_inputs(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -142,7 +154,7 @@ impl OniApp {
 
     fn recolor_inputs(&mut self, cx: &mut Context<Self>) {
         let p = self.palette;
-        for input in [&self.media_search, &self.theme_search].into_iter().flatten() {
+        for input in [&self.media_search, &self.theme_search, &self.profile_name, &self.profile_rename].into_iter().flatten() {
             input.update(cx, |i, cx| { i.set_colors(p.faint.into(), hsla(p.accent, 0.35), p.accent_hi.into()); cx.notify(); });
         }
     }
@@ -198,6 +210,17 @@ impl OniApp {
                 .text_size(ui::s(13.0)).text_color(p.text)
                 .child(icon("search", 15.0, p.faint)).child(i.clone()).into_any_element(),
             None => ui::field(placeholder, "", Some("search"), &p).into_any_element(),
+        }
+    }
+
+    /// A boxed text field around an input (static look without a live input, as in screenshots).
+    pub fn input_box(&self, input: Option<&Entity<TextInput>>, placeholder: &str, value: &str, icon_name: Option<&str>) -> AnyElement {
+        let p = self.palette;
+        match input {
+            Some(i) => div().flex().flex_1().items_center().gap(ui::s(8.0)).h(ui::s(36.0)).px(ui::s(12.0)).rounded(ui::s(9.0)).border_1().border_color(hsla(p.border, 1.0)).bg(hsla(p.bg, 0.7))
+                .text_size(ui::s(13.0)).text_color(p.text)
+                .children(icon_name.map(|n| icon(n, 15.0, p.faint))).child(i.clone()).into_any_element(),
+            None => ui::field(placeholder, value, icon_name, &p).flex_1().into_any_element(),
         }
     }
 
@@ -408,27 +431,29 @@ impl OniApp {
         let p = self.palette;
         let current = self.page.rail_index();
         let connected = self.model.displays().iter().filter(|d| d.connected).count();
+        // settings.sidebar_expanded: full navigation or a compact icon rail
+        let expanded = self.draft.sidebar_expanded;
         let items = Page::RAIL.iter().enumerate().map(|(i, (page, title, _, icon_name))| {
             let active = Some(i) == current;
             let page = *page;
             let hover = hsla(p.panel_2, 0.8);
-            div().id(SharedString::from(format!("cnav-{}", page.key()))).flex().items_center().gap(s(10.0)).h(s(38.0)).pl(s(12.0)).pr(s(8.0)).cursor_pointer()
+            div().id(SharedString::from(format!("cnav-{}", page.key()))).flex().items_center().gap(s(10.0)).h(s(38.0)).pl(s(if expanded { 12.0 } else { 20.0 })).pr(s(8.0)).cursor_pointer()
                 .border_l_2().border_color(if active { Hsla::from(p.accent_hi) } else { gpui::transparent_black() })
                 .when(active, |d| d.bg(hsla(p.accent, 0.16)))
                 .when(!active, |d| d.hover(move |st| st.bg(hover)))
                 .child(icon(icon_name, 16.0, if active { Hsla::from(p.accent_hi) } else { p.muted.into() }))
-                .child(text(*title, 13.5, if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, if active { Hsla::from(p.text) } else { p.muted.into() }).truncate())
+                .when(expanded, |d| d.child(text(*title, 13.5, if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, if active { Hsla::from(p.text) } else { p.muted.into() }).truncate()))
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx)))
         });
-        div().flex_none().w(s(212.0)).h_full().flex().flex_col().bg(p.panel).border_r_1().border_color(hsla(p.border_soft, 1.0))
+        div().flex_none().w(s(if expanded { 212.0 } else { 64.0 })).h_full().flex().flex_col().bg(p.panel).border_r_1().border_color(hsla(p.border_soft, 1.0))
             .child(div().id("cbrand").flex().items_center().gap(s(8.0)).h(s(64.0)).px(s(16.0)).window_control_area(WindowControlArea::Drag)
-                .child(div().text_size(s(26.0)).font_family("Inter Display").font_weight(FontWeight::EXTRA_BOLD).text_color(p.accent_2).child("ONI"))
-                .child(div().flex().flex_col().child(text("Thermal LCD Control", 11.5, FontWeight::MEDIUM, p.text)).child(text(self.model.version().to_string(), 10.5, FontWeight::NORMAL, p.faint))))
+                .child(div().text_size(s(if expanded { 26.0 } else { 20.0 })).font_family("Inter Display").font_weight(FontWeight::EXTRA_BOLD).text_color(p.accent_2).child("ONI"))
+                .when(expanded, |d| d.child(div().flex().flex_col().child(text("Thermal LCD Control", 11.5, FontWeight::MEDIUM, p.text)).child(text(self.model.version().to_string(), 10.5, FontWeight::NORMAL, p.faint)))))
             .child(div().flex().flex_col().gap(s(2.0)).py(s(6.0)).children(items))
             .child(div().flex_1())
-            .child(div().flex().items_center().gap(s(8.0)).px(s(16.0)).py(s(12.0)).border_t_1().border_color(hsla(p.border_soft, 1.0))
+            .child(div().flex().items_center().gap(s(8.0)).px(s(if expanded { 16.0 } else { 8.0 })).py(s(12.0)).when(!expanded, |d| d.flex_col()).border_t_1().border_color(hsla(p.border_soft, 1.0))
                 .child(div().size(s(8.0)).rounded(s(4.0)).bg(if connected > 0 { p.good } else { p.bad }))
-                .child(text(if connected > 0 { format!("{connected} display(s) connected") } else { "No display connected".to_string() }, 12.0, FontWeight::NORMAL, p.muted).flex_1())
+                .when(expanded, |d| d.child(text(if connected > 0 { format!("{connected} display(s) connected") } else { "No display connected".to_string() }, 12.0, FontWeight::NORMAL, p.muted).flex_1()))
                 .child(ui::icon_button("crail-settings", "settings", 28.0, &p, self.go(Page::Settings, cx))))
     }
 

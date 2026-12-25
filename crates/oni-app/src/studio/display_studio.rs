@@ -8,7 +8,7 @@ use oni_themes::theme::{ELEMENT_TYPES, SUPPORTED_SENSOR_BINDINGS, applicable_ele
 use serde_json::Value;
 
 use super::canvas::{CanvasPaint, paint_canvas, to_design};
-use super::controls::{MenuItem, color, edit_box, field_row, menu, mini, number, section, tool};
+use super::controls::{MenuItem, color, context_menu, edit_box, field_row, menu, mini, number, section, tool};
 use super::ds_editor::{DisplayStudioEditor, PreviewMode, SENSOR_CATEGORIES, friendly_sensor, sensor_category};
 use super::{EditKind, EditTarget};
 use crate::app::OniApp;
@@ -151,8 +151,10 @@ fn command_bar(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
             ("Export JSON…".into(), Box::new(|this, _, cx| { let n = this.studio.ds().theme().map(|t| t.id.clone()).unwrap_or_default(); super::pick_save(this, &format!("{n}.json"), cx, |app, path| app.studio.ds().export(&path)); })),
             (String::new(), Box::new(|_, _, _| {})),
             ("Duplicate theme".into(), Box::new(|this, _, _| { let ds = this.studio.ds(); let n = ds.theme().map(|t| format!("{} Copy", t.name)).unwrap_or_default(); let r = ds.doc.duplicate_theme(&n); if let Err(e) = r { ds.status = e.0; } else { ds.status = "Duplicated".into(); } ds.touch(); })),
-            ("Delete theme".into(), Box::new(|this, _, _| this.studio.ds().delete_theme())),
         ];
+        let mut items = items;
+        // Built-in layouts are read-only: no delete entry (Save As / Duplicate make an editable copy).
+        if !built_in { items.push(("Delete theme".into(), Box::new(|this, _, _| this.studio.ds().delete_theme()))); }
         file_btn = file_btn.child(menu(app, "ds-file-menu", items, 230.0, cx));
     }
     any(panel(&p).flex_row().items_center().p(s(10.0)).gap(s(8.0))
@@ -212,6 +214,25 @@ fn list_item(app: &OniApp, id: String, title: String, sub: String, icon_name: &'
         .on_click(cx.listener(move |this, _, window, cx| { f(this, window, cx); cx.notify(); }))
 }
 
+/// A widget or component dragged from the palette onto the canvas.
+#[derive(Clone)]
+pub struct PaletteDrag { pub widget: Option<&'static str>, pub component: Option<&'static str>, pub label: SharedString }
+
+/// The chip that follows the pointer while dragging from the palette.
+struct DragChip { label: SharedString, bg: Hsla, fg: Hsla, border: Hsla }
+
+impl gpui::Render for DragChip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px(s(10.0)).py(s(6.0)).rounded(s(8.0)).bg(self.bg).border_1().border_color(self.border).text_color(self.fg).text_size(s(12.5)).font_weight(FontWeight::SEMIBOLD).opacity(0.92).child(self.label.clone())
+    }
+}
+
+fn draggable(app: &OniApp, item: gpui::Stateful<gpui::Div>, payload: PaletteDrag) -> gpui::Stateful<gpui::Div> {
+    let p = app.palette;
+    let (bg, fg, border): (Hsla, Hsla, Hsla) = (hsla(p.panel_2, 0.97), p.text.into(), p.accent_hi.into());
+    item.on_drag(payload, move |d, _, _, cx| cx.new(|_| DragChip { label: d.label.clone(), bg, fg, border }))
+}
+
 fn search_box(app: &OniApp, id: &str, target: EditTarget, value: &str, placeholder: &str, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
     any(row().gap(s(6.0)).child(icon("search", 14.0, p.faint)).child(edit_box(app, id, target, EditKind::Search, value.to_string(), placeholder, cx)))
@@ -223,11 +244,12 @@ fn widgets_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let mut kinds: Vec<&str> = ELEMENT_TYPES.to_vec();
     kinds.sort_by_key(|k| friendly_element_name(k));
     let items: Vec<_> = kinds.into_iter().filter(|k| q.is_empty() || friendly_element_name(k).to_lowercase().contains(&q) || k.contains(&q)).map(|k| {
-        list_item(app, format!("ds-w-{k}"), friendly_element_name(k).to_string(), element_hint(k).to_string(), element_icon(k), false, cx, move |this, _, _| this.studio.ds().add_widget(k, None))
+        let item = list_item(app, format!("ds-w-{k}"), friendly_element_name(k).to_string(), element_hint(k).to_string(), element_icon(k), false, cx, move |this, _, _| this.studio.ds().add_widget(k, None));
+        draggable(app, item, PaletteDrag { widget: Some(k), component: None, label: friendly_element_name(k).into() })
     }).collect();
     any(div().flex().flex_col().gap(s(6.0))
         .child(caption("WIDGETS", &p))
-        .child(text("Click a widget to add it to the LCD, then drag it into place.", 11.5, FontWeight::NORMAL, p.muted))
+        .child(text("Click a widget to add it, or drag it straight onto the LCD canvas.", 11.5, FontWeight::NORMAL, p.muted))
         .child(search_box(app, "ds-wsearch", EditTarget::DsWidgetSearch, &app.studio.ds_widget_query.clone(), "Search widgets…", cx))
         .child(div().id("ds-wlist").flex().flex_col().gap(s(2.0)).max_h(s(560.0)).overflow_y_scroll().children(items)))
 }
@@ -352,6 +374,7 @@ fn layers_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
 fn layouts_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
     let current = app.studio.ds().theme().map(|t| t.id.clone()).unwrap_or_default();
+    let built_in = app.studio.ds().doc.built_in;
     let mut themes: Vec<(String, String, String, bool)> = Vec::new();
     {
         let ds = app.studio.ds();
@@ -367,24 +390,32 @@ fn layouts_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
         .child(caption("LAYOUTS", &p))
         .child(text("Built-in and saved themes. Click one to open it.", 11.5, FontWeight::NORMAL, p.muted))
         .child(div().id("ds-tlist").flex().flex_col().gap(s(2.0)).max_h(s(470.0)).overflow_y_scroll().children(items))
-        .child(row().gap(s(4.0))
-            .child(mini(app, "ds-t-rename", "Rename", cx, |this, window, cx| {
-                let n = this.studio.ds().theme().map(|t| t.name.clone()).unwrap_or_default();
-                if this.studio.ds().doc.built_in { this.studio.ds().status = "Built-in themes can't be renamed; use Save As".into(); } else { super::begin_edit(this, EditTarget::DsRename, EditKind::Text(128), n, window, cx); }
-            }))
-            .child(mini(app, "ds-t-dup", "Duplicate", cx, |this, _, _| { let ds = this.studio.ds(); let n = ds.theme().map(|t| format!("{} Copy", t.name)).unwrap_or_default(); ds.save_as(&n); }))
-            .child(mini(app, "ds-t-del", "Delete", cx, |this, _, _| { if this.studio.ds().doc.built_in { this.studio.ds().status = "Built-in themes can't be deleted".into(); } else { this.studio.ds().delete_theme(); } }))))
+        .child(if built_in {
+            // Built-in layouts: only Duplicate (Python hides rename/delete for shipped themes).
+            any(div().flex().flex_col().gap(s(4.0))
+                .child(row().gap(s(4.0)).child(mini(app, "ds-t-dup", "Duplicate", cx, |this, _, _| { let ds = this.studio.ds(); let n = ds.theme().map(|t| format!("{} Copy", t.name)).unwrap_or_default(); ds.save_as(&n); })))
+                .child(text("Built-in layout: duplicate it to rename or delete.", 10.5, FontWeight::NORMAL, p.faint)))
+        } else {
+            any(row().gap(s(4.0))
+                .child(mini(app, "ds-t-rename", "Rename", cx, |this, window, cx| {
+                    let n = this.studio.ds().theme().map(|t| t.name.clone()).unwrap_or_default();
+                    if this.studio.ds().doc.built_in { this.studio.ds().status = "Built-in themes can't be renamed; use Save As".into(); } else { super::begin_edit(this, EditTarget::DsRename, EditKind::Text(128), n, window, cx); }
+                }))
+                .child(mini(app, "ds-t-dup", "Duplicate", cx, |this, _, _| { let ds = this.studio.ds(); let n = ds.theme().map(|t| format!("{} Copy", t.name)).unwrap_or_default(); ds.save_as(&n); }))
+                .child(mini(app, "ds-t-del", "Delete", cx, |this, _, _| { if this.studio.ds().doc.built_in { this.studio.ds().status = "Built-in themes can't be deleted".into(); } else { this.studio.ds().delete_theme(); } })))
+        }))
 }
 
 fn components_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
     let items: Vec<_> = COMPONENTS.iter().map(|c| {
         let key = c.key;
-        list_item(app, format!("ds-c-{key}"), c.name.to_string(), c.description.to_string(), "layers", false, cx, move |this, _, _| this.studio.ds().add_component(key))
+        let item = list_item(app, format!("ds-c-{key}"), c.name.to_string(), c.description.to_string(), "layers", false, cx, move |this, _, _| this.studio.ds().add_component(key));
+        draggable(app, item, PaletteDrag { widget: None, component: Some(key), label: c.name.into() })
     }).collect();
     any(div().flex().flex_col().gap(s(6.0))
         .child(caption("COMPONENTS", &p))
-        .child(text("Ready-made sensor blocks. They arrive grouped and fully editable.", 11.5, FontWeight::NORMAL, p.muted))
+        .child(text("Ready-made sensor blocks. Click or drag onto the canvas; they arrive grouped and fully editable.", 11.5, FontWeight::NORMAL, p.muted))
         .child(div().id("ds-clist").flex().flex_col().gap(s(2.0)).max_h(s(560.0)).overflow_y_scroll().children(items)))
 }
 
@@ -407,19 +438,48 @@ fn canvas_panel(app: &mut OniApp, image: std::sync::Arc<gpui::RenderImage>, w: f
         };
         let paint = CanvasPaint {
             design, zoom: ds.zoom, pan: ds.pan, image: Some(image), grid: ds.grid.then_some(ds.grid_size), boxes, selected, handles,
-            guides: ds.guides.clone(), marquee: ds.marquee(), target,
+            guides: ds.guides.clone(), marquee: ds.marquee(), target, rotate: ds.rotatable(),
         };
         (paint, ds.status.clone(), sel_text, ds.zoom, ds.grid, ds.snap, ds.show_guides, ds.grid_size, ds.render_ms, ds.seconds_since_autosave())
     };
     let design = paint.design;
     let canvas_h = ((w - 28.0) as f64 * design.1 / design.0 * zoom.min(1.0) + 2.0 * super::canvas::MARGIN).clamp(260.0, 620.0) as f32;
-    let (c1, c2, c3) = (cell.clone(), cell.clone(), cell.clone());
+    let (c1, c2, c3, c4, c5) = (cell.clone(), cell.clone(), cell.clone(), cell.clone(), cell.clone());
+    let drop_border: Hsla = p.accent_hi.into();
+    let ctx_menu = app.studio.ds_context.map(|at| canvas_context_menu(app, at, cx));
     let area = div().id("ds-canvas").relative().w_full().h(s(canvas_h)).rounded(s(10.0)).overflow_hidden().bg(p.tint(0x0a0614)).border_1().border_color(hsla(p.border_soft, 1.0))
         .cursor_crosshair()
         .child(paint_canvas(paint, cell, p))
+        .drag_over::<PaletteDrag>(move |st, _, _, _| st.border_2().border_color(drop_border))
+        .on_drop(cx.listener(move |this, d: &PaletteDrag, window, cx| {
+            let pos = window.mouse_position();
+            let ds = this.studio.ds();
+            if let Some((pt, _)) = to_design(&c4, pos, ds.design_size(), ds.zoom, ds.pan) {
+                let (w, h) = ds.design_size();
+                let at = (pt.0.clamp(0.0, w).round(), pt.1.clamp(0.0, h).round());
+                if let Some(k) = d.widget { ds.add_widget(k, Some(at)); } else if let Some(k) = d.component { ds.add_component_at(k, Some(at)); }
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+            super::finish_edit(this, cx);
+            this.studio.ds_menu = None;
+            let ds = this.studio.ds();
+            if let Some((pt, _)) = to_design(&c5, ev.position, ds.design_size(), ds.zoom, ds.pan) {
+                match ds.hit(pt) {
+                    Some(id) if !ds.selection.contains(&id) => ds.select_only(&id),
+                    Some(_) => {}
+                    None => ds.clear_selection(),
+                }
+            }
+            this.studio.ds_context = Some(ev.position);
+            cx.stop_propagation();
+            cx.notify();
+        }))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
             super::finish_edit(this, cx);
             this.studio.ds_menu = None;
+            this.studio.ds_context = None;
             this.studio.color_popup = None;
             if let Some(f) = &this.studio.focus { window.focus(f, cx); }
             let ds = this.studio.ds();
@@ -464,7 +524,41 @@ fn canvas_panel(app: &mut OniApp, image: std::sync::Arc<gpui::RenderImage>, w: f
         .child(div().w(s(46.0)).flex().justify_center().child(text(format!("{:.0}%", zoom * 100.0), 12.5, FontWeight::SEMIBOLD, p.text)))
         .child(tool(app, "ds-zin", "zoom-in", false, true, cx, |this, _, _| { let ds = this.studio.ds(); ds.zoom = (ds.zoom * 1.25).min(8.0); ds.touch(); }))
         .child(button("ds-fit", "Fit", None, Kind::Normal, &p, cx.listener(|this, _, _, cx| { let ds = this.studio.ds(); ds.zoom = 1.0; ds.pan = (0.0, 0.0); ds.touch(); cx.notify(); })));
-    any(panel(&p).w(s(w)).flex_none().p(s(14.0)).gap(s(10.0)).child(header).child(area).child(footer))
+    any(panel(&p).w(s(w)).flex_none().p(s(14.0)).gap(s(10.0)).child(header).child(area.children(ctx_menu)).child(footer))
+}
+
+/// Right-click on the canvas: the usual edit commands for the element(s) under the pointer.
+fn canvas_context_menu(app: &mut OniApp, at: gpui::Point<gpui::Pixels>, cx: &mut Context<OniApp>) -> AnyElement {
+    let ds = app.studio.ds();
+    let n = ds.selection.len();
+    let first = ds.primary().map(|e| (e.locked, e.visible, e.rotation));
+    let mut items: Vec<MenuItem> = Vec::new();
+    if n > 0 {
+        let (locked, _visible, rotation) = first.unwrap_or((false, true, 0.0));
+        items.push((if n == 1 { "§ELEMENT".into() } else { format!("§{n} ELEMENTS") }, Box::new(|_, _, _| {})));
+        items.push(("Copy".into(), Box::new(|this, _, _| this.studio.ds().copy_selected())));
+        items.push(("Cut".into(), Box::new(|this, _, _| { let ds = this.studio.ds(); ds.copy_selected(); ds.delete_selected(); })));
+        items.push(("Paste".into(), Box::new(|this, _, _| this.studio.ds().paste())));
+        items.push(("Duplicate".into(), Box::new(|this, _, _| this.studio.ds().duplicate_selected())));
+        items.push(("Delete".into(), Box::new(|this, _, _| this.studio.ds().delete_selected())));
+        items.push((String::new(), Box::new(|_, _, _| {})));
+        items.push(("Bring to front".into(), Box::new(|this, _, _| this.studio.ds().reorder("front"))));
+        items.push(("Bring forward".into(), Box::new(|this, _, _| this.studio.ds().reorder("forward"))));
+        items.push(("Send backward".into(), Box::new(|this, _, _| this.studio.ds().reorder("backward"))));
+        items.push(("Send to back".into(), Box::new(|this, _, _| this.studio.ds().reorder("back"))));
+        items.push((String::new(), Box::new(|_, _, _| {})));
+        if n > 1 { items.push(("Group".into(), Box::new(|this, _, _| this.studio.ds().group_selected()))); }
+        items.push(("Ungroup".into(), Box::new(|this, _, _| this.studio.ds().ungroup_selected())));
+        items.push((if locked { "Unlock".into() } else { "Lock".into() }, Box::new(|this, _, _| this.studio.ds().toggle_flag("locked", None))));
+        items.push(("Hide".into(), Box::new(|this, _, _| this.studio.ds().toggle_flag("visible", None))));
+        if rotation != 0.0 { items.push(("Reset rotation".into(), Box::new(|this, _, _| this.studio.ds().set_field("rotation", Value::from(0.0))))); }
+    } else {
+        items.push(("§CANVAS".into(), Box::new(|_, _, _| {})));
+        items.push(("Paste".into(), Box::new(|this, _, _| this.studio.ds().paste())));
+        items.push(("Select all".into(), Box::new(|this, _, _| this.studio.ds().select_all())));
+        items.push(("Fit to view".into(), Box::new(|this, _, _| { let ds = this.studio.ds(); ds.zoom = 1.0; ds.pan = (0.0, 0.0); ds.touch(); })));
+    }
+    context_menu(app, "ds-ctx", items, at, 210.0, cx)
 }
 
 // ------------------------------------------------------------------ inspector

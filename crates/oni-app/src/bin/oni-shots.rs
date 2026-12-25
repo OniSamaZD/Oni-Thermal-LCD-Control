@@ -46,17 +46,32 @@ fn main() {
                 println!("{name}");
                 cx.update_window(win.into(), |_, window, _| window.remove_window()).ok();
             }
-            // extra editor states for the two studio pages
-            for page in pages.iter().copied().filter(|p| matches!(p, Page::Studio | Page::Studio2)) {
-                let states: &[&str] = if page == Page::Studio { &["empty", "selected", "inspector", "686"] } else { &["empty", "selected", "686"] };
+            // extra states: the two studio editors, profile prompts, display-control layouts
+            for page in pages.iter().copied().filter(|p| matches!(p, Page::Studio | Page::Studio2 | Page::Profiles | Page::Displays)) {
+                let states: &[&str] = match page {
+                    Page::Studio => &["empty", "selected", "inspector", "686", "context"],
+                    Page::Studio2 => &["empty", "selected", "686", "demo"],
+                    Page::Profiles => &["pending", "rename"],
+                    _ => &["unified", "side"],
+                };
                 for state in states {
                     let (media, themes_dir, theme_c, st) = (media.clone(), themes_dir.clone(), theme.clone(), state.to_string());
                     let win = cx.open_window(size(px(w), px(h)), move |_, cx| cx.new(|cx| {
                         let mut model = MockModel::demo(media, themes_dir);
                         model.settings.theme_name = theme_c.clone();
+                        match st.as_str() {
+                            "pending" => model.pending = Some(oni_app::model::PendingImport {
+                                name: "Gaming".into(), source_device: "0416:5302".into(), target_device: "0416:5408".into(), compatibility: "mismatch".into(), replaces: true,
+                                warnings: vec!["Sensor layout was made for 1280 × 480; positions were scaled.".into()],
+                            }),
+                            "unified" => { model.settings.display_sync = true; model.settings.unified_sync_view = true; }
+                            "side" => model.settings.display_layout = "side_by_side".into(),
+                            _ => {}
+                        }
                         let mut app = OniApp::new(Box::new(model));
                         app.open_page(page);
-                        studio_state(&mut app, page, &st);
+                        if st == "rename" { app.renaming_profile = Some("Gaming".into()); app.confirm_delete = Some("Night".into()); }
+                        if matches!(page, Page::Studio | Page::Studio2) { studio_state(&mut app, page, &st); }
                         let _ = cx;
                         app
                     })).unwrap();
@@ -96,6 +111,12 @@ fn studio_state(app: &mut OniApp, page: Page, state: &str) {
                 ds.selection = ds.layers().iter().rev().take(3).map(|e| e.id.clone()).collect();
                 app.studio.ds_left_tab = 2;
             }
+            "context" => {
+                let id = ds.layers().iter().find(|e| !e.locked && e.visible && e.width > 60.0).map(|e| e.id.clone());
+                ds.selection = id.into_iter().collect();
+                app.studio.ds_context = Some(gpui::point(px(760.0), px(470.0)));
+                app.studio.ds_left_tab = 1;
+            }
             "inspector" => {
                 let layers = ds.layers(); let id = layers.iter().find(|e| e.r#type.contains("gauge") || e.r#type.contains("bar") || e.r#type == "sensor_value").or(layers.first()).map(|e| e.id.clone());
                 ds.selection = id.into_iter().collect();
@@ -112,6 +133,7 @@ fn studio_state(app: &mut OniApp, page: Page, state: &str) {
         };
         match state {
             "empty" => {}
+            "demo" => s2.create_demo(),
             "686" => { s2.change_display("0416:5302"); demo(s2); }
             "selected" | "default" => { demo(s2); if state == "default" { s2.select(""); } }
             _ => {}

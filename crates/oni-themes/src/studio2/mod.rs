@@ -4,6 +4,7 @@
 //! normalised exactly like `normalize_document`, so imported files never carry unknown types, out-of-range numbers
 //! or unsafe asset paths into the renderer, and a normalised document serialises byte for byte like Python's.
 
+pub mod demo;
 pub mod package;
 pub mod qt;
 pub mod render;

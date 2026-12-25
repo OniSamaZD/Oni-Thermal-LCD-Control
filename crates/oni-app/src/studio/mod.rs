@@ -156,6 +156,8 @@ pub struct StudioState {
     pub ds_sensor_query: String,
     pub ds_sensor_category: usize,
     pub ds_menu: Option<&'static str>,
+    /// Display Studio canvas right-click menu (window position).
+    pub ds_context: Option<gpui::Point<Pixels>>,
     pub color_popup: Option<String>,
     pub s2_menu: bool,
     pub s2_palette: Vec<Arc<RenderImage>>,
@@ -173,7 +175,7 @@ impl Default for StudioState {
             host: Box::new(MockStudioHost::default()), ds: None, s2: None, focus: None, edit: None,
             ds_canvas: Rc::new(Cell::new(None)), s2_canvas: Rc::new(Cell::new(None)), ds_frame: None, s2_frame: None, stale_images: Vec::new(),
             ds_left_tab: 1, ds_open_sections: vec!["Geometry", "Typography", "Sensor"], ds_target: 0, ds_fps: 2, ds_component: 0, ds_palette_pick: None,
-            ds_widget_query: String::new(), ds_sensor_query: String::new(), ds_sensor_category: 0, ds_menu: None, color_popup: None, s2_menu: false,
+            ds_widget_query: String::new(), ds_sensor_query: String::new(), ds_sensor_category: 0, ds_menu: None, ds_context: None, color_popup: None, s2_menu: false,
             s2_palette: Vec::new(), user_dirs: None, live_tick: 0, timers: true, ticker_started: false,
         }
     }
@@ -306,7 +308,7 @@ pub fn key_down(app: &mut OniApp, ev: &KeyDownEvent, _window: &mut Window, cx: &
                 ("=", true) | ("+", true) => { ds.zoom = (ds.zoom * 1.25).min(8.0); ds.touch(); }
                 ("-", true) => { ds.zoom = (ds.zoom / 1.25).max(0.25); ds.touch(); }
                 ("delete", _) | ("backspace", _) => ds.delete_selected(),
-                ("escape", _) => { ds.clear_selection(); app.studio.ds_menu = None; app.studio.color_popup = None; }
+                ("escape", _) => { ds.clear_selection(); app.studio.ds_menu = None; app.studio.ds_context = None; app.studio.color_popup = None; }
                 (key, false) => if let Some((dx, dy)) = arrows(key) { ds.nudge(dx, dy, shift) } else { return },
                 _ => return,
             }

@@ -8,6 +8,13 @@ pub enum Pick {
     ThemePackage,
     /// Save dialog for exporting a theme (suggested file name).
     SaveThemePackage(String),
+    /// Portable display profile (`.oniprofile`).
+    ProfilePackage,
+    /// Save dialog for a `.oniprofile` (suggested file name).
+    SaveProfilePackage(String),
+    /// Legacy profile bundle (`.onitheme`).
+    LegacyProfiles,
+    SaveLegacyProfiles(String),
 }
 
 pub const MEDIA_EXTENSIONS: [&str; 12] = ["png", "jpg", "jpeg", "bmp", "webp", "gif", "mp4", "mkv", "mov", "webm", "avi", "m4v"];
@@ -24,6 +31,10 @@ pub fn pick_files(what: Pick) -> Result<Vec<PathBuf>, String> {
             }
             Pick::ThemePackage => d.set_title("Import sensor theme").add_filter("ONI sensor theme", &["oni-theme"]).pick_file().into_iter().collect(),
             Pick::SaveThemePackage(name) => d.set_title("Export sensor theme").add_filter("ONI sensor theme", &["oni-theme"]).set_file_name(format!("{name}.oni-theme")).save_file().into_iter().collect(),
+            Pick::ProfilePackage => d.set_title("Import portable profile").add_filter("Oni Profile", &["oniprofile"]).pick_file().into_iter().collect(),
+            Pick::SaveProfilePackage(name) => d.set_title("Export portable profile").add_filter("Oni Profile", &["oniprofile"]).set_file_name(name).save_file().into_iter().collect(),
+            Pick::LegacyProfiles => d.set_title("Import legacy theme").add_filter("Oni Theme", &["onitheme"]).pick_file().into_iter().collect(),
+            Pick::SaveLegacyProfiles(name) => d.set_title("Export legacy theme").add_filter("Oni Theme", &["onitheme"]).set_file_name(name).save_file().into_iter().collect(),
         })
     }
     #[cfg(not(windows))]
