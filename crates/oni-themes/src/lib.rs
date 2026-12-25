@@ -11,6 +11,7 @@ pub mod py;
 pub mod render;
 pub mod sensor;
 pub mod store;
+pub mod studio2;
 pub mod text;
 pub mod theme;
 
