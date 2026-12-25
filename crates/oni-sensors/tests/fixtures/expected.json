@@ -1,0 +1,359 @@
+{
+ "hwinfo": [
+  {
+   "id": "0:1",
+   "name": "CPU (Tctl/Tdie)",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "°C",
+   "value": 61.25,
+   "canonical_key": "cputctltdie.c"
+  },
+  {
+   "id": "0:2",
+   "name": "Total CPU Usage",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "%",
+   "value": 12.5,
+   "canonical_key": "cpu.usage"
+  },
+  {
+   "id": "1:3",
+   "name": "GPU Temperature",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "°C",
+   "value": 48.0,
+   "canonical_key": "gpu.temperature"
+  },
+  {
+   "id": "1:4",
+   "name": "GPU Memory Allocated",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "MB",
+   "value": 2048.0,
+   "canonical_key": "gpumemoryallocated.mb"
+  },
+  {
+   "id": "1:5",
+   "name": "GPU Memory Available",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "MB",
+   "value": 14336.0,
+   "canonical_key": "gpumemoryavailable.mb"
+  },
+  {
+   "id": "1:6",
+   "name": "GPU Core Load",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "%",
+   "value": 33.0,
+   "canonical_key": "gpucoreload."
+  },
+  {
+   "id": "2:7",
+   "name": "GPU Temperature",
+   "category": "GPU [#1]: AMD Radeon(TM) Graphics (iGPU)",
+   "unit": "°C",
+   "value": 40.0,
+   "canonical_key": "gpu.temperature"
+  },
+  {
+   "id": "0:8",
+   "name": "Pump Speed",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "RPM",
+   "value": 1850.0,
+   "canonical_key": "pumpspeed.rpm"
+  },
+  {
+   "id": "0:9",
+   "name": "Drive Temperature",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "°C",
+   "value": 37.0,
+   "canonical_key": "drivetemperature.c"
+  },
+  {
+   "id": "derived-vram-used:0",
+   "name": "GPU Memory Used",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "GB",
+   "value": 2.0,
+   "canonical_key": "gpu.memory_used"
+  },
+  {
+   "id": "derived-vram-total:0",
+   "name": "GPU Memory Total",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "GB",
+   "value": 16.0,
+   "canonical_key": "gpu.memory_total"
+  }
+ ],
+ "afterburner": [
+  {
+   "id": "GPU temperature",
+   "name": "GPU temperature",
+   "category": "GPU",
+   "unit": "°C",
+   "value": 55.0,
+   "canonical_key": "gpu.temperature"
+  },
+  {
+   "id": "GPU usage",
+   "name": "GPU usage",
+   "category": "GPU",
+   "unit": "%",
+   "value": 71.0,
+   "canonical_key": "gpu.usage"
+  },
+  {
+   "id": "Framerate",
+   "name": "Framerate",
+   "category": "Memory",
+   "unit": "FPS",
+   "value": 143.5,
+   "canonical_key": "game.fps"
+  }
+ ],
+ "rtss": [
+  {
+   "id": "4242.fps",
+   "name": "Game.exe FPS",
+   "category": "Framerate",
+   "unit": "FPS",
+   "value": 144.0,
+   "canonical_key": "game.fps"
+  },
+  {
+   "id": "4242.frametime",
+   "name": "Game.exe Frametime",
+   "category": "Framerate",
+   "unit": "ms",
+   "value": 6.944,
+   "canonical_key": "game.frametime"
+  }
+ ],
+ "aida64_error": "junk after document element: line 1, column 70",
+ "aida64_rooted": [
+  {
+   "id": "id:2",
+   "name": "id:2",
+   "category": "Other",
+   "unit": "",
+   "value": "SCPUCLK",
+   "canonical_key": "id2."
+  },
+  {
+   "id": "label:3",
+   "name": "label:3",
+   "category": "Other",
+   "unit": "",
+   "value": "CPU Clock",
+   "canonical_key": "label3."
+  },
+  {
+   "id": "value:4",
+   "name": "value:4",
+   "category": "Other",
+   "unit": "",
+   "value": 4400.0,
+   "canonical_key": "value4."
+  },
+  {
+   "id": "TCPU",
+   "name": "CPU",
+   "category": "CPU",
+   "unit": "°C",
+   "value": 55.5,
+   "canonical_key": "cpu.c"
+  }
+ ],
+ "coretemp": [
+  {
+   "id": "cpu.model",
+   "name": "CPU Model",
+   "category": "CPU",
+   "unit": "",
+   "canonical_key": "cpu.model",
+   "value": "AMD Ryzen 7 9800X3D"
+  },
+  {
+   "id": "cpu.temperature",
+   "name": "CPU Temperature",
+   "category": "CPU",
+   "unit": "°C",
+   "canonical_key": "cpu.temperature",
+   "value": 53.5
+  },
+  {
+   "id": "cpu.usage",
+   "name": "CPU Utilization",
+   "category": "CPU",
+   "unit": "%",
+   "canonical_key": "cpu.usage",
+   "value": 35.0
+  },
+  {
+   "id": "cpu.clock",
+   "name": "CPU Clock",
+   "category": "CPU",
+   "unit": "MHz",
+   "canonical_key": "cpu.clock",
+   "value": 4700.5
+  },
+  {
+   "id": "cpu.power",
+   "name": "CPU Power",
+   "category": "CPU",
+   "unit": "W",
+   "canonical_key": "cpu.power",
+   "value": 88.25
+  }
+ ],
+ "semantic": {
+  "cpu_model": null,
+  "gpu_model": null,
+  "fps": "RTSS:x.fps",
+  "fps_1low": "HWiNFO:y.fps",
+  "cpu_usage": "HWiNFO:0:2",
+  "cpu_temp": "HWiNFO:0:1",
+  "gpu_usage": "HWiNFO:1:6",
+  "gpu_temp": "HWiNFO:1:3",
+  "gpu_power": null,
+  "vram_used": "HWiNFO:derived-vram-used:0",
+  "vram_total": "HWiNFO:derived-vram-total:0",
+  "network_download": null,
+  "network_upload": null,
+  "cpu_clock": null,
+  "cpu_power": null,
+  "gpu_hotspot": null,
+  "gpu_clock": null,
+  "gpu_memory_clock": null,
+  "vram_usage": null,
+  "ram_usage": null,
+  "ram_total": "HWiNFO:derived-vram-total:0",
+  "ssd_temp": "HWiNFO:0:9",
+  "frametime": null,
+  "fan_rpm": null,
+  "pump_rpm": "HWiNFO:0:8"
+ },
+ "semantic_input": [
+  {
+   "id": "0:1",
+   "provider": "HWiNFO",
+   "name": "CPU (Tctl/Tdie)",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "°C",
+   "canonical_key": "cputctltdie.c",
+   "value": 61.25
+  },
+  {
+   "id": "0:2",
+   "provider": "HWiNFO",
+   "name": "Total CPU Usage",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "%",
+   "canonical_key": "cpu.usage",
+   "value": 12.5
+  },
+  {
+   "id": "1:3",
+   "provider": "HWiNFO",
+   "name": "GPU Temperature",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "°C",
+   "canonical_key": "gpu.temperature",
+   "value": 48.0
+  },
+  {
+   "id": "1:4",
+   "provider": "HWiNFO",
+   "name": "GPU Memory Allocated",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "MB",
+   "canonical_key": "gpumemoryallocated.mb",
+   "value": 2048.0
+  },
+  {
+   "id": "1:5",
+   "provider": "HWiNFO",
+   "name": "GPU Memory Available",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "MB",
+   "canonical_key": "gpumemoryavailable.mb",
+   "value": 14336.0
+  },
+  {
+   "id": "1:6",
+   "provider": "HWiNFO",
+   "name": "GPU Core Load",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "%",
+   "canonical_key": "gpucoreload.",
+   "value": 33.0
+  },
+  {
+   "id": "2:7",
+   "provider": "HWiNFO",
+   "name": "GPU Temperature",
+   "category": "GPU [#1]: AMD Radeon(TM) Graphics (iGPU)",
+   "unit": "°C",
+   "canonical_key": "gpu.temperature",
+   "value": 40.0
+  },
+  {
+   "id": "0:8",
+   "provider": "HWiNFO",
+   "name": "Pump Speed",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "RPM",
+   "canonical_key": "pumpspeed.rpm",
+   "value": 1850.0
+  },
+  {
+   "id": "0:9",
+   "provider": "HWiNFO",
+   "name": "Drive Temperature",
+   "category": "CPU [#0]: AMD Ryzen 7 9800X3D",
+   "unit": "°C",
+   "canonical_key": "drivetemperature.c",
+   "value": 37.0
+  },
+  {
+   "id": "derived-vram-used:0",
+   "provider": "HWiNFO",
+   "name": "GPU Memory Used",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "GB",
+   "canonical_key": "gpu.memory_used",
+   "value": 2.0
+  },
+  {
+   "id": "derived-vram-total:0",
+   "provider": "HWiNFO",
+   "name": "GPU Memory Total",
+   "category": "GPU [#0]: NVIDIA GeForce RTX 5080",
+   "unit": "GB",
+   "canonical_key": "gpu.memory_total",
+   "value": 16.0
+  },
+  {
+   "id": "x.fps",
+   "provider": "RTSS",
+   "name": "Game.exe FPS",
+   "category": "Framerate",
+   "unit": "FPS",
+   "canonical_key": "game.fps",
+   "value": 143.0
+  },
+  {
+   "id": "y.fps",
+   "provider": "HWiNFO",
+   "name": "Framerate 1% Low",
+   "category": "PresentMon [game.exe]",
+   "unit": "FPS",
+   "canonical_key": "",
+   "value": 90.0
+  }
+ ]
+}
