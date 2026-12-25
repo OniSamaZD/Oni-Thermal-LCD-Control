@@ -282,6 +282,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oni-cli"
+version = "0.3.0"
+dependencies = [
+ "oni-media",
+ "oni-protocol",
+ "oni-usb",
+ "serde_json",
+]
+
+[[package]]
 name = "oni-media"
 version = "0.3.0"
 dependencies = [

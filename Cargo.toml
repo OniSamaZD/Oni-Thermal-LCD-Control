@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/oni-protocol", "crates/oni-usb", "crates/oni-media"]
+members = ["crates/oni-protocol", "crates/oni-usb", "crates/oni-media", "crates/oni-cli"]
 
 [workspace.package]
 version = "0.3.0"

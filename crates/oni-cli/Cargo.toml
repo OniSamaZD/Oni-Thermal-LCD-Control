@@ -1,0 +1,16 @@
+[package]
+name = "oni-cli"
+description = "Command-line tool for the ONI Rust engine: discover panels, send a photo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "oni-cli"
+path = "src/main.rs"
+
+[dependencies]
+oni-protocol = { path = "../oni-protocol" }
+oni-usb = { path = "../oni-usb" }
+oni-media = { path = "../oni-media" }
+serde_json.workspace = true
