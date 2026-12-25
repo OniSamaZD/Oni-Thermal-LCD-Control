@@ -1,0 +1,29 @@
+[package]
+name = "oni-app"
+description = "ONI Thermal LCD Control: GPUI desktop interface (Celestial shell, every colour theme)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oni"
+path = "src/main.rs"
+
+[[bin]]
+name = "oni-shots"
+path = "src/bin/oni-shots.rs"
+required-features = ["shots"]
+
+[features]
+shots = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu"]
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui_renderer_wgpu = { version = "0.3.0", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+smallvec = "1"
+anyhow = "1"
