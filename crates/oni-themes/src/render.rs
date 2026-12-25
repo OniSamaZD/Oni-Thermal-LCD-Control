@@ -47,35 +47,55 @@ pub struct RenderOptions<'a> {
 }
 
 /// Fixed-size LRU over (key -> value) used for the renderer caches.
+/// Bytes a cached value holds (entry-count limits alone let 128 full-canvas layers or 32 decoded
+/// photos reach gigabytes; Python had no byte cap, ONI now bounds both).
+trait Weight {
+    fn weight(&self) -> usize;
+}
+
+impl Weight for RgbaImage {
+    fn weight(&self) -> usize { self.as_raw().len() }
+}
+
 struct Lru<K, V> {
     map: HashMap<K, V>,
     order: VecDeque<K>,
     limit: usize,
+    max_bytes: usize,
+    bytes: usize,
 }
 
-impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
-    fn new(limit: usize) -> Self { Self { map: HashMap::new(), order: VecDeque::new(), limit } }
+impl<K: std::hash::Hash + Eq + Clone, V: Weight> Lru<K, V> {
+    fn new(limit: usize, max_bytes: usize) -> Self { Self { map: HashMap::new(), order: VecDeque::new(), limit, max_bytes, bytes: 0 } }
     fn get(&mut self, k: &K) -> Option<&V> {
-        if self.map.contains_key(k) {
-            if let Some(i) = self.order.iter().position(|x| x == k) {
+        if self.map.contains_key(k)
+            && let Some(i) = self.order.iter().position(|x| x == k) {
                 let key = self.order.remove(i).unwrap();
                 self.order.push_back(key);
             }
-        }
         self.map.get(k)
     }
     fn insert(&mut self, k: K, v: V) {
-        if self.map.insert(k.clone(), v).is_none() {
-            self.order.push_back(k);
+        self.bytes += v.weight();
+        match self.map.insert(k.clone(), v) {
+            None => self.order.push_back(k),
+            Some(old) => self.bytes -= old.weight(),
         }
-        while self.order.len() > self.limit {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
-            }
+        // keep at least the newest entry even when it alone exceeds the byte budget
+        while self.order.len() > self.limit || (self.bytes > self.max_bytes && self.order.len() > 1) {
+            if let Some(old) = self.order.pop_front()
+                && let Some(v) = self.map.remove(&old) {
+                    self.bytes -= v.weight();
+                }
         }
     }
     fn len(&self) -> usize { self.map.len() }
+    #[cfg(test)]
+    fn bytes(&self) -> usize { self.bytes }
 }
+
+pub const STATIC_LAYER_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+pub const IMAGE_CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Renderer diagnostics (`diagnostics()`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -120,8 +140,8 @@ const DYNAMIC_TYPES: [&str; 8] = ["line_graph", "area_graph", "clock", "date", "
 impl SensorThemeRenderer {
     pub fn new(fonts: FontLibrary) -> Self {
         Self {
-            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), image_cache: Lru::new(32), background_cache: None, smooth_values: HashMap::new(),
-            render_times_ms: VecDeque::with_capacity(240), static_layers: Lru::new(128), prefix_cache: None,
+            fonts, antialias_shapes: false, text_gamma: std::env::var("ONI_TEXT_GAMMA").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0), image_cache: Lru::new(32, IMAGE_CACHE_BUDGET_BYTES), background_cache: None, smooth_values: HashMap::new(),
+            render_times_ms: VecDeque::with_capacity(240), static_layers: Lru::new(128, STATIC_LAYER_BUDGET_BYTES), prefix_cache: None,
             background_cache_hits: 0, image_cache_hits: 0, static_layer_hits: 0, static_prefix_hits: 0, render_count: 0,
         }
     }
@@ -156,13 +176,12 @@ impl SensorThemeRenderer {
         if run > 0 && ordered[..run].iter().any(|e| e.width * e.height >= 0.25 * area) {
             let bg_key = self.background_cache.as_ref().map(|b| b.0.clone()).unwrap_or_default();
             let key = format!("{bg_key}\u{0}{}", ordered[..run].iter().map(|e| element_key(e, opts.asset_root)).collect::<Vec<_>>().join("\u{1}"));
-            if let Some((k, img)) = &self.prefix_cache {
-                if *k == key {
+            if let Some((k, img)) = &self.prefix_cache
+                && *k == key {
                     canvas = img.clone();
                     start = run;
                     self.static_prefix_hits += 1;
                 }
-            }
             prefix_key = Some(key);
         }
         for (index, element) in ordered.iter().enumerate().skip(start) {
@@ -196,11 +215,10 @@ impl SensorThemeRenderer {
             let x = pyround(element.x + (element.width - layer.width() as f64) / 2.0);
             let y = pyround(element.y + (element.height - layer.height() as f64) / 2.0);
             pil::alpha_composite(&mut canvas, &layer, x, y);
-            if let Some(key) = &prefix_key {
-                if index + 1 == run {
+            if let Some(key) = &prefix_key
+                && index + 1 == run {
                     self.prefix_cache = Some((key.clone(), canvas.clone()));
                 }
-            }
         }
         let result = match opts.output_size {
             None => canvas,
@@ -231,38 +249,33 @@ impl SensorThemeRenderer {
         let media = media_path(theme, asset_root);
         let media_stamp = media.as_deref().and_then(file_stamp);
         let key = format!("{:?}", (theme.canvas.width, theme.canvas.height, &theme.background_color, &theme.background_gradient, &theme.background_asset, &theme.background_fit, theme.background_opacity.to_bits(), transparent, stamp, &theme.background_media, media_stamp));
-        if let Some((k, img)) = &self.background_cache {
-            if *k == key {
+        if let Some((k, img)) = &self.background_cache
+            && *k == key {
                 self.background_cache_hits += 1;
                 return img.clone();
             }
-        }
         let (w, h) = (theme.canvas.width, theme.canvas.height);
         let mut canvas = RgbaImage::from_pixel(w, h, Rgba(if transparent { [0, 0, 0, 0] } else { parse_color(&theme.background_color) }));
         if !theme.background_gradient.is_empty() && !transparent {
             let stops: Vec<Rgba8> = theme.background_gradient.iter().map(|c| parse_color(c)).collect();
             pil::alpha_composite(&mut canvas, &pil::gradient((w, h), &stops), 0, 0);
         }
-        if media_stamp.is_some() && !transparent {
-            if let Some(media) = &media {
-                if let Some(poster) = poster_frame(media) {
+        if media_stamp.is_some() && !transparent
+            && let Some(media) = &media
+                && let Some(poster) = poster_frame(media) {
                     let fitted = fit_media_frame(&poster, (w, h), &theme.background_fit, media_background_kind(&media.to_string_lossy()));
                     let fitted = image::DynamicImage::ImageRgb8(fitted).to_rgba8();
                     pil::alpha_composite(&mut canvas, &fitted, 0, 0);
                 }
-            }
-        }
-        if let Some(path) = &path {
-            if !transparent || !theme.background_media.is_empty() {
-                if let Some(source) = load_rgba(path) {
+        if let Some(path) = &path
+            && (!transparent || !theme.background_media.is_empty())
+                && let Some(source) = load_rgba(path) {
                     let mut background = background_layer(&source, (w, h), &theme.background_fit);
                     if theme.background_opacity < 1.0 {
                         pil::scale_alpha(&mut background, theme.background_opacity);
                     }
                     pil::alpha_composite(&mut canvas, &background, 0, 0);
                 }
-            }
-        }
         self.background_cache = Some((key, canvas.clone()));
         canvas
     }
@@ -501,7 +514,7 @@ pub fn scale(source: &RgbaImage, size: (u32, u32), mode: &str) -> RgbaImage {
         return image::imageops::crop_imm(&resized, left, top, w, h).to_image();
     }
     let mut out = RgbaImage::new(w, h);
-    pil::alpha_composite(&mut out, &resized, ((w as i64 - nw as i64).div_euclid(2)) as i64, ((h as i64 - nh as i64).div_euclid(2)) as i64);
+    pil::alpha_composite(&mut out, &resized, (w as i64 - nw as i64).div_euclid(2), (h as i64 - nh as i64).div_euclid(2));
     out
 }
 
@@ -606,11 +619,12 @@ fn history_values(raw: &[HistorySample], duration: f64) -> Vec<f64> {
 
 fn draw_graph(layer: &mut RgbaImage, element: &ThemeElement, sensor: &ResolvedSensor, history: &History, aa: bool) {
     let mut points = history_values(history.get(&element.sensor_binding).map(Vec::as_slice).unwrap_or(&[]), element.history_duration);
-    if points.is_empty() && sensor.available {
-        if let Some(v) = sensor.value.as_ref().and_then(SensorScalar::as_f64) {
+    if points.is_empty() && sensor.available
+        && let Some(v) = sensor.value.as_ref().and_then(SensorScalar::as_f64) {
             points = vec![v];
         }
-    }
+    // Non-finite readings (a sensor glitch) cannot be placed; Pillow would raise on them.
+    points.retain(|v| v.is_finite());
     if element.smoothing && points.len() > 2 {
         points = (0..points.len()).map(|i| {
             let window = &points[i.saturating_sub(2)..=i];
@@ -631,7 +645,10 @@ fn draw_graph(layer: &mut RgbaImage, element: &ThemeElement, sensor: &ResolvedSe
     }
     let (width, height) = (layer.width() as f64, layer.height() as f64);
     let n = points.len() as f64;
-    let coordinates: Vec<(f64, f64)> = points.iter().enumerate().map(|(i, v)| (i as f64 * (width - 1.0) / (n - 1.0), (height - 1.0) - (v - minimum) / (maximum - minimum) * (height - 1.0))).collect();
+    // Readings far outside a fixed scale are held within 64 graph heights of the plot: the visible
+    // part of such a spike is a near-vertical line either way, and the rasterisers stay bounded.
+    let band = 64.0 * height.max(1.0);
+    let coordinates: Vec<(f64, f64)> = points.iter().enumerate().map(|(i, v)| (i as f64 * (width - 1.0) / (n - 1.0), ((height - 1.0) - (v - minimum) / (maximum - minimum) * (height - 1.0)).clamp(-band, height + band))).collect();
     if element.fill {
         let mut poly = vec![(coordinates[0].0, height - 1.0)];
         poly.extend(coordinates.iter().cloned());
@@ -694,3 +711,31 @@ where
 
 /// A grey mask filled with one value (helper for callers building overlays).
 pub fn solid_mask(w: u32, h: u32, v: u8) -> GrayImage { GrayImage::from_pixel(w, h, image::Luma([v])) }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn layer_cache_is_bounded_by_bytes_and_entries() {
+        let mut lru: Lru<u32, RgbaImage> = Lru::new(128, 10 * 1920 * 462 * 4);
+        for i in 0..40 {
+            lru.insert(i, RgbaImage::new(1920, 462));
+        }
+        assert_eq!(lru.len(), 10);
+        assert!(lru.bytes() <= 10 * 1920 * 462 * 4);
+        assert!(lru.get(&39).is_some() && lru.get(&0).is_none());
+        // replacing an entry keeps the byte count exact
+        lru.insert(39, RgbaImage::new(10, 10));
+        assert_eq!(lru.bytes(), 9 * 1920 * 462 * 4 + 400);
+        // a single oversized entry is still cached (newest kept)
+        let mut small: Lru<u32, RgbaImage> = Lru::new(4, 100);
+        small.insert(1, RgbaImage::new(100, 100));
+        assert_eq!(small.len(), 1);
+        small.insert(2, RgbaImage::new(1, 1));
+        assert_eq!(small.len(), 1);
+        let mut many: Lru<u32, RgbaImage> = Lru::new(3, usize::MAX);
+        for i in 0..10 { many.insert(i, RgbaImage::new(1, 1)); }
+        assert_eq!(many.len(), 3);
+    }
+}

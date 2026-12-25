@@ -458,11 +458,10 @@ pub fn asset_references(doc: &Value) -> BTreeSet<String> {
         refs.insert(a.to_string());
     }
     for layer in doc["layers"].as_array().into_iter().flatten() {
-        if layer["type"] == "image" {
-            if let Some(a) = layer["asset"].as_str().filter(|a| !a.is_empty()) {
+        if layer["type"] == "image"
+            && let Some(a) = layer["asset"].as_str().filter(|a| !a.is_empty()) {
                 refs.insert(a.to_string());
             }
-        }
     }
     refs
 }

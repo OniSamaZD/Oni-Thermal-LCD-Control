@@ -3,6 +3,8 @@
 //! Ported from the Python app (`sensor_theme*.py`, `studio2/`, `studio/document.py`, `theme_package.py`,
 //! `profile_package.py`, `theme_media.py`). Every file format reads and writes exactly as in the Python
 //! app, so existing user themes, Studio 2 documents and packages load unchanged.
+// Ports keep the Python signatures/shapes (exact rasteriser and blur ports take many scalar args).
+#![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::large_enum_variant)]
 
 pub mod media;
 pub mod migration;

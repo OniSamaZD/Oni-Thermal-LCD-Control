@@ -399,7 +399,22 @@ fn run(shared: Arc<Shared>) {
         let target_deadline = match kind { SendKind::Content => content_deadline, SendKind::Keepalive => keepalive_deadline }.unwrap_or(wake);
         let scheduler_latency_ms = wake.saturating_duration_since(target_deadline).as_secs_f64() * 1000.0;
         let t = Instant::now();
-        let result = { let mut sink = shared.sink.lock().unwrap(); let r = sink.send(&frame); (r, sink.last_ack_ms()) };
+        // Re-check pause/stop while holding the sink: pause() closes the device under this lock, and
+        // a frame taken just before the pause must not reopen the handle afterwards.
+        let result = {
+            let mut sink = shared.sink.lock().unwrap();
+            let halted = { let g = shared.state.lock().unwrap(); g.paused || g.stop };
+            if halted { None } else { let r = sink.send(&frame); Some((r, sink.last_ack_ms())) }
+        };
+        let Some(result) = result else {
+            if kind == SendKind::Content {
+                let mut g = shared.state.lock().unwrap();
+                if g.slot.is_none() {
+                    g.slot = Some(Slot { frame, immediate: true, put_at: Instant::now() });
+                }
+            }
+            continue;
+        };
         let completed = Instant::now();
         let mut g = shared.state.lock().unwrap();
         g.metrics.scheduler_latency_ms = scheduler_latency_ms;

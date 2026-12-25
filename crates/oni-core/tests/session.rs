@@ -148,3 +148,40 @@ fn scheduler_finishes_non_looping_source_and_pauses() {
     assert!(sched.stop(Duration::from_secs(1)));
     assert!(FrameScheduler::start(Box::new(Synthetic { n: 0, fps: 1.0, limit: None }), Box::new(|_| Ok(())), Some(500.0), None, true).is_err());
 }
+
+/// Tracks whether the device handle is open: send opens it, close releases it.
+struct HandleSink(Arc<AtomicBool>, Arc<AtomicUsize>);
+impl FrameSink for HandleSink {
+    fn send(&mut self, f: &EncodedFrame) -> Result<usize, String> {
+        self.0.store(true, Ordering::SeqCst);
+        self.1.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_micros(300));
+        Ok(f.total_bytes())
+    }
+    fn close(&mut self) -> Result<(), String> { self.0.store(false, Ordering::SeqCst); Ok(()) }
+}
+
+#[test]
+fn pause_releases_the_device_even_when_a_frame_was_already_taken() {
+    // Regression: a frame taken just before pause() was sent after the close, reopening the handle
+    // while paused (Python pause releases the device until the next play). The race window is a few
+    // instructions wide, so this is a stress guard plus a check of pause/play semantics.
+    for round in 0..60 {
+        let (open, sends) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let s = Arc::new(DisplaySession::new("p", Box::new(HandleSink(open.clone(), sends.clone())), Some(0.001), None));
+        s.start();
+        let publisher = { let s = s.clone(); std::thread::spawn(move || for i in 0..400 { s.set_media(frame(i + 1), false, true); std::thread::sleep(Duration::from_micros(50)); }) };
+        std::thread::sleep(Duration::from_micros(200 + (round % 7) * 150));
+        s.pause();
+        let after = sends.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(!open.load(Ordering::SeqCst), "round {round}: device reopened while paused");
+        assert_eq!(sends.load(Ordering::SeqCst), after, "round {round}: frame sent while paused");
+        publisher.join().unwrap();
+        // play resumes and the newest frame goes out
+        s.play();
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(sends.load(Ordering::SeqCst) > after);
+        assert!(s.stop(Duration::from_secs(1)));
+    }
+}

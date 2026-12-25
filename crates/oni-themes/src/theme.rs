@@ -148,11 +148,10 @@ impl ThemeCanvas {
         if preset != "custom" && display_preset(preset).is_none() {
             return err(format!("unknown display preset: {preset}"));
         }
-        if let Some(size) = display_preset(preset) {
-            if (width as u32, height as u32) != size {
+        if let Some(size) = display_preset(preset)
+            && (width as u32, height as u32) != size {
                 return err("canvas dimensions do not match its display preset");
             }
-        }
         Ok(Self { width: width as u32, height: height as u32, preset: preset.into(), scale_mode: scale_mode.into() })
     }
 
@@ -757,7 +756,7 @@ pub fn migrate_theme_value(raw: &Value) -> Result<Value> {
         Value::String(s) => s.trim().parse::<i64>().map_err(|_| ThemeValidationError("theme schema version is invalid".into()))?,
         v => py_int(v).ok_or_else(|| ThemeValidationError("theme schema version is invalid".into()))?,
     };
-    if version > SCHEMA_VERSION || version < 0 {
+    if !(0..=SCHEMA_VERSION).contains(&version) {
         return err(format!("unsupported sensor theme schema version: {version}"));
     }
     if version == 0 {

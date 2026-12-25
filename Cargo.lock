@@ -4024,6 +4024,7 @@ dependencies = [
  "oni-media",
  "oni-protocol",
  "oni-usb",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -4060,6 +4061,7 @@ dependencies = [
 name = "oni-sensors"
 version = "0.3.0"
 dependencies = [
+ "proptest",
  "quick-xml 0.37.5",
  "serde_json",
  "thiserror 2.0.24",
@@ -4076,6 +4078,7 @@ dependencies = [
  "freetype-rs",
  "getrandom 0.3.4",
  "image",
+ "proptest",
  "regex",
  "rustybuzz",
  "serde_json",

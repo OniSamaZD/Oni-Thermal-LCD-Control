@@ -163,11 +163,10 @@ impl SensorThemeDocument {
     }
 
     pub fn begin_interaction(&mut self) {
-        if self.interaction_before.is_none() {
-            if let Some(t) = &self.theme {
+        if self.interaction_before.is_none()
+            && let Some(t) = &self.theme {
                 self.interaction_before = Some(t.to_value());
             }
-        }
     }
 
     pub fn end_interaction(&mut self) -> bool {
@@ -619,16 +618,14 @@ impl SensorThemeDocument {
         let mut targets: Vec<(String, String, f64)> = Vec::new();
         let first_with_role = |want: &str| theme.elements.iter().find(|e| Self::element_semantic_role(e) == want);
         if ["cpu_temperature", "cpu_usage", "cpu_clock", "cpu_fan"].contains(&role) {
-            if regions.gauge_centers.contains_key("cpu_gauge") {
-                if let Some(e) = first_with_role("cpu_gauge") {
+            if regions.gauge_centers.contains_key("cpu_gauge")
+                && let Some(e) = first_with_role("cpu_gauge") {
                     targets.push((e.id.clone(), format!("CPU gauge center for {role}"), 0.95));
                 }
-            }
-        } else if ["gpu_temperature", "gpu_usage", "gpu_clock", "gpu_fan"].contains(&role) && regions.gauge_centers.contains_key("gpu_gauge") {
-            if let Some(e) = first_with_role("gpu_gauge") {
+        } else if ["gpu_temperature", "gpu_usage", "gpu_clock", "gpu_fan"].contains(&role) && regions.gauge_centers.contains_key("gpu_gauge")
+            && let Some(e) = first_with_role("gpu_gauge") {
                 targets.push((e.id.clone(), format!("GPU gauge center for {role}"), 0.95));
             }
-        }
         if role == "cpu_usage" || role == "cpu_clock" {
             for e in theme.elements.iter().filter(|e| Self::element_semantic_role(e) == "cpu_history") {
                 targets.push((e.id.clone(), format!("CPU history graph for {role}"), 0.7));
@@ -707,11 +704,10 @@ impl SensorThemeDocument {
     pub fn get_element_center(&self, element_id: &str) -> Option<(f64, f64)> { self.element(element_id).map(|e| (e.x + e.width / 2.0, e.y + e.height / 2.0)) }
 
     pub fn get_target_center(&self, target_id: &str) -> Option<(f64, f64)> {
-        if target_id == "canvas_center" {
-            if let Some(t) = &self.theme {
+        if target_id == "canvas_center"
+            && let Some(t) = &self.theme {
                 return Some((t.canvas.width as f64 / 2.0, t.canvas.height as f64 / 2.0));
             }
-        }
         self.get_element_center(target_id)
     }
 
@@ -1180,11 +1176,10 @@ impl SensorThemeDocument {
     }
 
     pub fn discard_recovery(&self) {
-        if let Some(p) = self.recovery_path() {
-            if p.is_file() {
+        if let Some(p) = self.recovery_path()
+            && p.is_file() {
                 let _ = std::fs::remove_file(p);
             }
-        }
     }
 }
 
@@ -1247,7 +1242,7 @@ mod tests {
         assert_eq!(d.group_members(&a.id).len(), 2);
         let ids = d.insert_component("cpu-temp", None).unwrap();
         assert_eq!(ids.len(), 3);
-        assert!(d.align(&[&a.id], "center_in_target", None).unwrap() == false);
+        assert!(!d.align(&[&a.id], "center_in_target", None).unwrap());
         assert!(d.align(&[&a.id, &b.id], "center_in_target", None).is_err());
         d.save().unwrap();
         assert!(!d.dirty());

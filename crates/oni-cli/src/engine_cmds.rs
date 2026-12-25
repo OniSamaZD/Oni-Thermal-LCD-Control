@@ -165,10 +165,12 @@ pub fn dispatch(all: &[String]) -> Option<i32> {
             let text = match std::fs::read_to_string(&path) { Ok(t) => t, Err(e) => { println!("{}", json!({"ok": false, "path": path, "error": e.to_string()})); return Some(1) } };
             let raw: serde_json::Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { println!("{}", json!({"ok": false, "error": e.to_string()})); return Some(1) } };
             let s = AppSettings::from_value(&raw);
-            let out = s.to_json();
+            let out = s.to_file_text();
             let reparsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let diff = oni_core::settings::first_difference(&text, &out).map(|(at, file, ours)| json!({"offset": at, "file": file, "ours": ours}));
+            let same_ignoring_newlines = text.replace("\r\n", "\n") == out.replace("\r\n", "\n");
             let changed: Vec<&String> = raw.as_object().map(|m| m.iter().filter(|(k, v)| reparsed.get(k.as_str()) != Some(v)).map(|(k, _)| k).collect()).unwrap_or_default();
-            println!("{}", json!({"ok": true, "path": path, "byte_identical": out == text, "keys": raw.as_object().map(|m| m.len()), "changed_keys": changed, "profiles": s.profiles.len(), "active_profile": s.active_profile, "theme": s.theme_name, "written": false}));
+            println!("{}", json!({"ok": true, "path": path, "byte_identical": out == text, "same_ignoring_newlines": same_ignoring_newlines, "first_difference": diff, "crlf_in_file": text.contains("\r\n"), "keys": raw.as_object().map(|m| m.len()), "changed_keys": changed, "profiles": s.profiles.len(), "active_profile": s.active_profile, "theme": s.theme_name, "written": false}));
             Some(0)
         }
         "sensors" => {

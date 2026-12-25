@@ -245,6 +245,11 @@ pub fn arc(dst: &mut RgbaImage, b: (f32, f32, f32, f32), start: f64, end: f64, i
     }
 }
 
+/// Pixel coordinate for the integer rasterisers. Far off-canvas points (a glitched sensor reading on
+/// a fixed-scale graph) are pulled into ±2^24 so edge arithmetic cannot overflow i32; anything that
+/// far away is invisible either way. NaN becomes 0.
+fn ipt(v: f64) -> i32 { if v.is_nan() { 0 } else { v.clamp(-16_777_216.0, 16_777_216.0) as i32 } }
+
 /// `draw.polygon(points, fill=ink)` (Pillow pixel-centre coordinates).
 pub fn polygon(dst: &mut RgbaImage, points: &[(f64, f64)], ink: Rgba8, anti_alias: bool) {
     if points.len() < 3 {
@@ -252,7 +257,7 @@ pub fn polygon(dst: &mut RgbaImage, points: &[(f64, f64)], ink: Rgba8, anti_alia
     }
     if !anti_alias {
         // Exact port of Pillow's ImagingDrawPolygon (fill, draw32: plain writes).
-        let xy: Vec<(i32, i32)> = points.iter().map(|(x, y)| (*x as i32, *y as i32)).collect();
+        let xy: Vec<(i32, i32)> = points.iter().map(|(x, y)| (ipt(*x), ipt(*y))).collect();
         draw::polygon_fill(dst, &xy, ink);
         return;
     }
@@ -278,7 +283,7 @@ pub fn polyline(dst: &mut RgbaImage, points: &[(f64, f64)], ink: Rgba8, width: f
     }
     if !anti_alias {
         let w = (width.max(1.0)) as i32;
-        let ip: Vec<(i32, i32)> = points.iter().map(|(x, y)| (*x as i32, *y as i32)).collect();
+        let ip: Vec<(i32, i32)> = points.iter().map(|(x, y)| (ipt(*x), ipt(*y))).collect();
         if w == 1 {
             for seg in ip.windows(2) {
                 draw::line(dst, seg[0], seg[1], ink);
@@ -290,8 +295,7 @@ pub fn polyline(dst: &mut RgbaImage, points: &[(f64, f64)], ink: Rgba8, width: f
                 draw::wide_line(dst, seg[0], seg[1], ink, w);
             }
             if w > 4 {
-                for i in 1..points.len() - 1 {
-                    let (px, py) = points[i];
+                for &(px, py) in &points[1..points.len() - 1] {
                     let r = w as f32 / 2.0 - 1.0;
                     if let Some(c) = PathBuilder::from_circle(px as f32 + 0.5, py as f32 + 0.5, r.max(0.5)) {
                         fill_path(dst, &c, FillRule::Winding, ink, false);
@@ -348,7 +352,8 @@ pub mod draw {
     fn add_edge(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
         let mut e = Edge { x0, y0, xmin: x0.min(x1), xmax: x0.max(x1), ymin: y0.min(y1), ymax: y0.max(y1), dx: 0.0 };
         if y0 != y1 {
-            e.dx = (x1 - x0) as f32 / (y1 - y0) as f32;
+            // i64: far off-canvas coordinates (saturated f64 -> i32) must not overflow
+            e.dx = ((x1 as i64 - x0 as i64) as f64 / (y1 as i64 - y0 as i64) as f64) as f32;
         }
         e
     }
@@ -476,8 +481,8 @@ pub mod draw {
         while i + 1 < count {
             let (x0, y0) = xy[i];
             let (x1, y1) = xy[i + 1];
-            if y0 == y1 && i != 0 && y0 == xy[i - 1].1 {
-                if let Some(last) = e.last_mut() {
+            if y0 == y1 && i != 0 && y0 == xy[i - 1].1
+                && let Some(last) = e.last_mut() {
                     if x1 > x0 && x0 > xy[i - 1].0 {
                         last.xmax = x1;
                         i += 1;
@@ -488,7 +493,6 @@ pub mod draw {
                         continue;
                     }
                 }
-            }
             e.push(add_edge(x0, y0, x1, y1));
             i += 1;
         }
@@ -520,7 +524,7 @@ pub mod draw {
         if ymax > im.height() as i32 {
             ymax = im.height() as i32;
         }
-        let at = |edge: &Edge, y: i32| -> f32 { (y - edge.y0) as f32 * edge.dx + edge.x0 as f32 };
+        let at = |edge: &Edge, y: i32| -> f32 { (y as i64 - edge.y0 as i64) as f32 * edge.dx + edge.x0 as f32 };
         let mut xx: Vec<f32> = Vec::with_capacity(table.len() * 2);
         let mut y = ymin;
         while y <= ymax {
@@ -569,6 +573,11 @@ pub mod draw {
 /// Horizontal gradient strip repeated over the height (`_gradient`).
 pub fn gradient(size: (u32, u32), colors: &[Rgba8]) -> RgbaImage {
     let (w, h) = (size.0.max(1), size.1.max(1));
+    match colors {
+        [] => return RgbaImage::new(w, h),
+        [one] => return RgbaImage::from_pixel(w, h, Rgba(*one)),
+        _ => {}
+    }
     let segments = colors.len() - 1;
     let mut row = Vec::with_capacity(w as usize);
     for x in 0..w {
@@ -646,7 +655,7 @@ fn horizontal_box_blur(img: &GrayImage, float_radius: f32) -> GrayImage {
     let (w, h) = img.dimensions();
     let radius = float_radius as usize;
     let ww = ((1u64 << 24) as f32 / (float_radius * 2.0 + 1.0)) as u32;
-    let fw = (((1u64 << 24) as u64 - (radius as u64 * 2 + 1) * ww as u64) / 2) as u32;
+    let fw = (((1u64 << 24) - (radius as u64 * 2 + 1) * ww as u64) / 2) as u32;
     let edge_a = (radius + 1).min(w as usize);
     let edge_b = (w as usize).saturating_sub(radius + 1);
     let mut out = GrayImage::new(w, h);
