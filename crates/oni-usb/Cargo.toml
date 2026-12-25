@@ -9,6 +9,8 @@ license.workspace = true
 oni-protocol = { path = "../oni-protocol" }
 thiserror.workspace = true
 
+[dev-dependencies]
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.101"
 features = [
