@@ -78,7 +78,7 @@ proptest! {
             prop_assert!(again.is_ok(), "reload failed: {:?}", again.err());
             let mut r = SensorThemeRenderer::new(FontLibrary::bundled_only());
             let mut history = History::new();
-            history.insert("cpu.usage".into(), vec![HistorySample::Value(f64::NAN), HistorySample::Value(1e300), HistorySample::Value(-3.0)].into());
+            history.insert("cpu.usage".into(), vec![HistorySample::Value(f64::NAN), HistorySample::Value(1e300), HistorySample::Value(-3.0)]);
             let img = r.render(&theme, &values(seed), &history, &RenderOptions { asset_root: Some(root), output_size: Some((480, 116)), ..Default::default() });
             prop_assert_eq!(img.dimensions(), (480, 116));
         }
@@ -133,7 +133,7 @@ fn glitched_sensor_history_on_graphs_renders_without_panicking() {
         }
         let started = std::time::Instant::now();
         let img = SensorThemeRenderer::new(FontLibrary::bundled_only()).render(&theme, &values(0), &history, &RenderOptions { asset_root: Some(&root), ..Default::default() });
-        assert_eq!(img.width(), theme.canvas.width as u32);
+        assert_eq!(img.width(), theme.canvas.width);
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{} took {:?}", theme.id, started.elapsed());
     }
 }

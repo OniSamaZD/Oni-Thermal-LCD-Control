@@ -288,7 +288,7 @@ pub fn smooth_scale(src: &Pixmap, dw: u32, dh: u32) -> Pixmap {
     let pixels: Vec<[u8; 4]> = src.pixels().iter().map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).collect();
     // guard for reads one past the end that the C code makes with zero weight
     let mut padded = pixels.clone();
-    padded.extend(std::iter::repeat([0u8; 4]).take(sw as usize + 2));
+    padded.extend(std::iter::repeat_n([0u8; 4], sw as usize + 2));
     let xup = dw >= sw;
     let yup = dh >= sh;
     let xpoints = calc_points(sw, dw);

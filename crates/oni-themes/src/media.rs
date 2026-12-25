@@ -66,11 +66,10 @@ pub fn poster_frame(path: &Path) -> Option<RgbImage> {
         _ => None,
     }?;
     let mut cache = poster_cache().lock().unwrap();
-    if cache.len() >= 8 {
-        if let Some(k) = cache.keys().next().cloned() {
+    if cache.len() >= 8
+        && let Some(k) = cache.keys().next().cloned() {
             cache.remove(&k);
         }
-    }
     cache.insert(key, image.clone());
     Some(image)
 }
@@ -116,6 +115,6 @@ pub fn fit_media_frame(frame: &RgbImage, size: (u32, u32), fit: &str, kind: &str
     } else {
         frame.clone()
     };
-    image::imageops::replace(&mut canvas, &source, ((w as i64 - source.width() as i64) / 2) as i64, ((h as i64 - source.height() as i64) / 2) as i64);
+    image::imageops::replace(&mut canvas, &source, (w as i64 - source.width() as i64) / 2, (h as i64 - source.height() as i64) / 2);
     canvas
 }

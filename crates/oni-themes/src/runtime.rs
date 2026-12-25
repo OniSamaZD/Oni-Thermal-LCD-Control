@@ -251,14 +251,13 @@ impl SensorThemeOutputRuntime {
         // history sampling
         for (binding, (samples, maxlen)) in state.history.iter_mut() {
             let r = resolved.get(binding).cloned().unwrap_or_else(|| values.resolve(binding));
-            if r.available {
-                if let Some(v) = r.value.as_ref().and_then(sample_number) {
+            if r.available
+                && let Some(v) = r.value.as_ref().and_then(sample_number) {
                     samples.push_back((now, v));
                     while samples.len() > *maxlen {
                         samples.pop_front();
                     }
                 }
-            }
             let cutoff = now - state.history_durations.get(binding).copied().unwrap_or(0.0);
             while samples.front().is_some_and(|s| s.0 < cutoff) {
                 samples.pop_front();

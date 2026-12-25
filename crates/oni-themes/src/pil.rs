@@ -295,8 +295,7 @@ pub fn polyline(dst: &mut RgbaImage, points: &[(f64, f64)], ink: Rgba8, width: f
                 draw::wide_line(dst, seg[0], seg[1], ink, w);
             }
             if w > 4 {
-                for i in 1..points.len() - 1 {
-                    let (px, py) = points[i];
+                for &(px, py) in &points[1..points.len() - 1] {
                     let r = w as f32 / 2.0 - 1.0;
                     if let Some(c) = PathBuilder::from_circle(px as f32 + 0.5, py as f32 + 0.5, r.max(0.5)) {
                         fill_path(dst, &c, FillRule::Winding, ink, false);
@@ -482,8 +481,8 @@ pub mod draw {
         while i + 1 < count {
             let (x0, y0) = xy[i];
             let (x1, y1) = xy[i + 1];
-            if y0 == y1 && i != 0 && y0 == xy[i - 1].1 {
-                if let Some(last) = e.last_mut() {
+            if y0 == y1 && i != 0 && y0 == xy[i - 1].1
+                && let Some(last) = e.last_mut() {
                     if x1 > x0 && x0 > xy[i - 1].0 {
                         last.xmax = x1;
                         i += 1;
@@ -494,7 +493,6 @@ pub mod draw {
                         continue;
                     }
                 }
-            }
             e.push(add_edge(x0, y0, x1, y1));
             i += 1;
         }
@@ -657,7 +655,7 @@ fn horizontal_box_blur(img: &GrayImage, float_radius: f32) -> GrayImage {
     let (w, h) = img.dimensions();
     let radius = float_radius as usize;
     let ww = ((1u64 << 24) as f32 / (float_radius * 2.0 + 1.0)) as u32;
-    let fw = (((1u64 << 24) as u64 - (radius as u64 * 2 + 1) * ww as u64) / 2) as u32;
+    let fw = (((1u64 << 24) - (radius as u64 * 2 + 1) * ww as u64) / 2) as u32;
     let edge_a = (radius + 1).min(w as usize);
     let edge_b = (w as usize).saturating_sub(radius + 1);
     let mut out = GrayImage::new(w, h);

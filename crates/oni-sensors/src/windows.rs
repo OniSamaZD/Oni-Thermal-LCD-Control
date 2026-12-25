@@ -135,9 +135,13 @@ impl Nvml {
             if lib.is_null() {
                 return Err(PollError::NotFound("NVML driver not available".into()));
             }
-            macro_rules! sym { ($n:literal) => {{ let p = GetProcAddress(lib, concat!($n, "\0").as_ptr()); match p { Some(f) => std::mem::transmute(f), None => { FreeLibrary(lib); return Err(PollError::NotFound(concat!("NVML lacks ", $n).into())) } } }} }
-            let init: FnInit = sym!("nvmlInit_v2");
-            let nv = Self { lib, shutdown: sym!("nvmlShutdown"), count: sym!("nvmlDeviceGetCount_v2"), handle: sym!("nvmlDeviceGetHandleByIndex_v2"), name: sym!("nvmlDeviceGetName"), temperature: sym!("nvmlDeviceGetTemperature"), clock: sym!("nvmlDeviceGetClockInfo"), util: sym!("nvmlDeviceGetUtilizationRates"), mem: sym!("nvmlDeviceGetMemoryInfo"), power: sym!("nvmlDeviceGetPowerUsage") };
+            macro_rules! sym { ($n:literal, $t:ty) => {{ let p = GetProcAddress(lib, concat!($n, "\0").as_ptr()); match p { Some(f) => std::mem::transmute::<unsafe extern "system" fn() -> isize, $t>(f), None => { FreeLibrary(lib); return Err(PollError::NotFound(concat!("NVML lacks ", $n).into())) } } }} }
+            let init = sym!("nvmlInit_v2", FnInit);
+            let nv = Self {
+                lib, shutdown: sym!("nvmlShutdown", FnInit), count: sym!("nvmlDeviceGetCount_v2", FnCount), handle: sym!("nvmlDeviceGetHandleByIndex_v2", FnHandle),
+                name: sym!("nvmlDeviceGetName", FnName), temperature: sym!("nvmlDeviceGetTemperature", FnU32Arg), clock: sym!("nvmlDeviceGetClockInfo", FnU32Arg),
+                util: sym!("nvmlDeviceGetUtilizationRates", FnUtil), mem: sym!("nvmlDeviceGetMemoryInfo", FnMemInfo), power: sym!("nvmlDeviceGetPowerUsage", FnPower),
+            };
             let rc = init();
             if rc != 0 {
                 FreeLibrary(lib);
