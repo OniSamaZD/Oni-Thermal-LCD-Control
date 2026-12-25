@@ -87,7 +87,7 @@ fn interface_string_property(path: &str, key: &DEVPROPKEY) -> Option<String> {
         if CM_Get_Device_Interface_PropertyW(p.as_ptr(), key, &mut ty, buf.as_mut_ptr(), &mut size, 0) != CR_SUCCESS {
             return None;
         }
-        let w: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let w: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
         Some(String::from_utf16_lossy(&w))
     }
 }
@@ -106,7 +106,7 @@ fn devnode_property(devinst: u32, key: &DEVPROPKEY) -> Option<(DEVPROPTYPE, Vec<
 }
 
 fn utf16_bytes(buf: &[u8]) -> String {
-    let w: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let w: Vec<u16> = buf.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&w)
 }
 
@@ -189,13 +189,13 @@ pub fn discover(spec: &DeviceSpec) -> Result<Discovered, UsbError> {
                 if !path.to_lowercase().contains(interface_tag) {
                     continue;
                 }
-                if let Some(c) = hid_caps(&path) {
-                    if (c.vid, c.pid) == (spec.id.vid, spec.id.pid) {
-                        if (c.input, c.output) != (input_report_bytes, output_report_bytes) {
-                            return Err(UsbError::Safety("HID report capability mismatch".into()));
-                        }
-                        found.push(path);
+                if let Some(c) = hid_caps(&path)
+                    && (c.vid, c.pid) == (spec.id.vid, spec.id.pid)
+                {
+                    if (c.input, c.output) != (input_report_bytes, output_report_bytes) {
+                        return Err(UsbError::Safety("HID report capability mismatch".into()));
                     }
+                    found.push(path);
                 }
             }
             if found.len() != 1 {

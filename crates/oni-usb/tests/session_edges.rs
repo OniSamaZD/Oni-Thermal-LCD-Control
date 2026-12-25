@@ -79,7 +79,7 @@ fn conn(dev: DeviceId, w: &Arc<Mutex<World>>) -> Connection<Factory> { Connectio
 fn each_fault_closes_and_next_frame_reopens() {
     for (dev, fault) in [(PID_5408, Fault::WriteTimeout), (PID_5302, Fault::WriteTimeout), (PID_5408, Fault::ShortWrite), (PID_5302, Fault::ShortWrite),
                          (PID_5408, Fault::AckTimeout), (PID_5408, Fault::PendingError), (PID_5408, Fault::PendingData), (PID_5408, Fault::BadReady), (PID_5302, Fault::BadReady)] {
-        let w = world(&[fault.clone()]);
+        let w = world(std::slice::from_ref(&fault));
         let mut c = conn(dev, &w);
         let f = frame(dev);
         let first = c.send(&f);

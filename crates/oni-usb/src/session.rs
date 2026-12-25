@@ -127,10 +127,10 @@ impl<F: LinkFactory> Connection<F> {
             return Err(UsbError::Safety("physical session write budget exceeded".into()));
         }
         let result = self.open().and_then(|_| self.send_open(frame));
-        if result.is_err() {
-            if let Some(mut link) = self.link.take() {
-                link.close();
-            }
+        if result.is_err()
+            && let Some(mut link) = self.link.take()
+        {
+            link.close();
         }
         result
     }
