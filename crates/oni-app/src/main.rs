@@ -49,7 +49,13 @@ fn open_main_window(cx: &mut App) {
             app_id: Some("OniThermalLcd".into()),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| { let mut app = OniApp::new(Box::new(model)); app.attach(cx); app }),
+        move |_, cx| cx.new(|cx| {
+            let mut app = OniApp::new(Box::new(model.clone()));
+            // Display Studio / Sensor Studio 2 "Apply / Send to LCD" go to the real panels
+            app.studio.host = Box::new(oni_app::live::LiveStudioHost::new(model));
+            app.attach(cx);
+            app
+        }),
     );
     cx.global_mut::<Shell>().opening = true;
     cx.spawn(async move |cx| {

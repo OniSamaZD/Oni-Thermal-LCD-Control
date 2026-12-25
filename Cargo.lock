@@ -3983,6 +3983,7 @@ name = "oni-app"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui",
  "gpui_platform",
  "gpui_renderer_wgpu",

@@ -155,3 +155,18 @@ fn unplugged_display_is_listed_and_reconnects_when_back() {
     wait("5302 back by the periodic scan", || env.model.displays().iter().all(|d| d.connected));
     env.model.shutdown();
 }
+
+#[test]
+fn studio_apply_reaches_the_panels() {
+    use oni_app::studio::StudioHost;
+    let mut env = start(None);
+    let mut host = oni_app::live::LiveStudioHost::new(env.model.clone());
+    let theme = oni_themes::store::builtin_sensor_themes().iter().find(|t| t.canvas.width == 1280).expect("6.86 preset").clone();
+    let msg = host.apply_sensor_theme(&theme, None, &["0416:5302".to_string()], 10).unwrap();
+    assert!(msg.contains("1 display"));
+    wait("studio theme frames", || env.host.frames("0416:5302") > 0);
+    wait("active theme", || host.active_theme("0416:5302").as_deref() == Some(theme.id.as_str()));
+    wait("live values", || host.live_values().0.get("cpu.temperature").is_some_and(|v| v.is_some()));
+    assert!(host.provider_sensors().iter().any(|(id, _)| id == "Test:t1"));
+    env.model.shutdown();
+}

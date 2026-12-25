@@ -12,6 +12,7 @@ pub mod preview;
 pub mod text_input;
 #[cfg(windows)]
 pub mod tray;
+pub mod studio;
 pub mod ui;
 
 use std::borrow::Cow;

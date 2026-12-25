@@ -183,6 +183,12 @@ pub struct Snapshot {
     pub runtime: RuntimeStats,
     pub diagnostics: String,
     pub editing_theme: Option<String>,
+    /// Live values by logical binding and provider id (Studio live preview).
+    pub values: oni_themes::ValueMap,
+    /// (qualified id, readable name) of every provider sensor.
+    pub provider_sensors: Vec<(String, String)>,
+    /// display -> sensor theme / Studio 2 id it shows
+    pub active_themes: HashMap<String, String>,
 }
 
 struct Shared {
@@ -204,6 +210,10 @@ impl Shared {
 
 enum Msg {
     Cmd(Command),
+    /// A theme from the Display Studio editor (possibly unsaved) to displays.
+    ShowTheme { theme: Box<oni_themes::SensorTheme>, root: Option<PathBuf>, displays: Vec<String>, fps: u32 },
+    /// A Studio 2 document to displays.
+    ShowStudio2 { theme: Box<oni_themes::studio2::Studio2Theme>, root: Option<PathBuf>, displays: Vec<String>, fps: u32 },
     AddMedia(Vec<String>),
     ImportTheme(PathBuf),
     ExportTheme(String, PathBuf),
@@ -579,13 +589,19 @@ impl Backend {
         let key = if key == "current" { self.settings.sensor_theme_ids.get(device).cloned().unwrap_or_default() } else { key.to_string() };
         let stored = self.find_theme(&key).ok_or_else(|| format!("Theme not found: {key}"))?;
         let fps = self.settings.sensor_theme_fps.get(device).copied().unwrap_or(2).clamp(1, 30) as u32;
+        self.apply_input(device, ThemeInput::Sensor(&stored.theme), Some(stored.root.clone()), &stored.theme.id, fps, over_media)
+    }
+
+    /// Start a theme (classic or Studio 2) on one display and route the engine to it.
+    fn apply_input(&mut self, device: &str, input: ThemeInput, root: Option<PathBuf>, id: &str, fps: u32, over_media: bool) -> Result<(), String> {
         let fps = *SENSOR_THEME_FPS.iter().min_by_key(|f| (**f as i64 - fps as i64).abs()).unwrap_or(&2);
         let mode = if over_media { "media_with_sensor_overlay" } else { "hardware_monitor" };
         let opacity = self.settings.sensor_theme_overlay_opacity.get(device).copied().unwrap_or(1.0);
-        self.runtime.apply(device, ThemeInput::Sensor(&stored.theme), Some(stored.root.clone()), fps, Some(&stored.theme.id), mode, opacity).map_err(|e| e.to_string())?;
-        self.settings.sensor_theme_ids.insert(device.into(), stored.theme.id.clone());
-        self.settings.recent_sensor_themes.retain(|t| t != &stored.theme.id);
-        self.settings.recent_sensor_themes.insert(0, stored.theme.id.clone());
+        self.runtime.apply(device, input, root, fps, Some(id), mode, opacity).map_err(|e| e.to_string())?;
+        self.settings.sensor_theme_ids.insert(device.into(), id.to_string());
+        self.settings.sensor_theme_fps.insert(device.into(), fps as i64);
+        self.settings.recent_sensor_themes.retain(|t| t != id);
+        self.settings.recent_sensor_themes.insert(0, id.to_string());
         self.settings.recent_sensor_themes.truncate(12);
         self.set_mode(device, mode);
         if let Some(e) = self.engines.get_mut(device) {
@@ -932,6 +948,18 @@ impl Backend {
                 match r { Ok(p) => self.shared.event(UiEvent::Status(format!("Exported to {}", p.display()))), Err(e) => self.shared.event(UiEvent::Status(e.to_string())) }
             }
             Msg::ThumbsReady => {}
+            Msg::ShowTheme { theme, root, displays, fps } => {
+                for d in &displays {
+                    let over = self.settings.output_modes.get(d).map(String::as_str) == Some("media_with_sensor_overlay");
+                    if let Err(e) = self.apply_input(d, ThemeInput::Sensor(&theme), root.clone(), &theme.id, fps, over) { self.shared.event(UiEvent::Status(e)); }
+                }
+            }
+            Msg::ShowStudio2 { theme, root, displays, fps } => {
+                for d in &displays {
+                    let over = self.settings.output_modes.get(d).map(String::as_str) == Some("media_with_sensor_overlay");
+                    if let Err(e) = self.apply_input(d, ThemeInput::Studio2(&theme), root.clone(), &theme.id, fps, over) { self.shared.event(UiEvent::Status(e)); }
+                }
+            }
             Msg::Shutdown(reply) => {
                 self.finish();
                 let _ = reply.send(());
@@ -977,6 +1005,9 @@ impl Backend {
             settings: self.settings_state(),
             runtime,
             editing_theme: self.editing_theme.clone(),
+            values: live_values(&values),
+            provider_sensors: values.iter().map(|v| (v.definition.qualified_id(), format!("{} · {}", v.name(), v.provider()))).collect(),
+            active_themes: self.settings.sensor_theme_ids.iter().filter(|(d, _)| self.runtime.state(d).is_some()).map(|(d, t)| (d.clone(), t.clone())).collect(),
         }
     }
 
@@ -1156,6 +1187,50 @@ fn semantic_match(alias: &str, records: &[&SensorRecord]) -> Option<usize> {
     }).collect();
     let best = *oni_sensors::rank_semantic_sensors(alias, &values).first()?;
     values.iter().position(|v| std::ptr::eq(v, best))
+}
+
+/// Logical bindings ("cpu.usage", …) and provider ids resolved from provider values.
+fn live_values(values: &[SensorValue]) -> oni_themes::ValueMap {
+    let records: Vec<SensorRecord> = values.iter().map(to_record).collect();
+    let source = RecordSource::new(&records, semantic_match);
+    let mut map = oni_themes::ValueMap::new();
+    use oni_themes::sensor::SensorSource;
+    for (binding, _) in oni_themes::theme::SUPPORTED_SENSOR_BINDINGS {
+        let r = source.resolve(binding);
+        map.0.insert(binding.to_string(), r.value);
+    }
+    for r in records.iter().filter(|r| r.is_usable()) {
+        map.0.insert(r.qualified_id(), r.value.clone());
+    }
+    map
+}
+
+/// The editors' connection to the engine: live values, provider sensors, "Apply / Send to LCD".
+pub struct LiveStudioHost {
+    model: LiveModel,
+}
+
+impl LiveStudioHost {
+    pub fn new(model: LiveModel) -> Self { Self { model } }
+}
+
+impl crate::studio::StudioHost for LiveStudioHost {
+    fn live_values(&self) -> oni_themes::ValueMap { self.model.snap().values.clone() }
+    fn provider_sensors(&self) -> Vec<(String, String)> { self.model.snap().provider_sensors.clone() }
+    fn apply_sensor_theme(&mut self, theme: &oni_themes::SensorTheme, asset_root: Option<&Path>, displays: &[String], fps: u32) -> Result<String, String> {
+        if displays.is_empty() { return Err("Choose a display".into()); }
+        let theme = theme.revalidated().map_err(|e| e.to_string())?;
+        let name = theme.name.clone();
+        self.model.post(Msg::ShowTheme { theme: Box::new(theme), root: asset_root.map(Path::to_path_buf), displays: displays.to_vec(), fps });
+        Ok(format!("{name} is now on {} display(s)", displays.len()))
+    }
+    fn apply_studio2(&mut self, doc: &serde_json::Value, folder: Option<&Path>, displays: &[String], fps: u32) -> Result<String, String> {
+        if displays.is_empty() { return Err("Choose a display".into()); }
+        let theme = oni_themes::studio2::Studio2Theme::new(doc).map_err(|e| e.to_string())?;
+        self.model.post(Msg::ShowStudio2 { theme: Box::new(theme), root: folder.map(Path::to_path_buf), displays: displays.to_vec(), fps });
+        Ok(format!("Sent to {} display(s)", displays.len()))
+    }
+    fn active_theme(&self, display: &str) -> Option<String> { self.model.snap().active_themes.get(display).cloned() }
 }
 
 /// Profile FPS label from the interface choice ("Auto", "1", "10" …).

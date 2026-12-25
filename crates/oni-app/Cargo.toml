@@ -31,6 +31,8 @@ unicode-segmentation = "1"
 oni-core = { path = "../oni-core" }
 oni-sensors = { path = "../oni-sensors" }
 oni-themes = { path = "../oni-themes" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 oni-protocol = { path = "../oni-protocol" }
 oni-media = { path = "../oni-media" }
 
@@ -42,4 +44,3 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 
 [dev-dependencies]
 tempfile = "3"
-serde_json.workspace = true

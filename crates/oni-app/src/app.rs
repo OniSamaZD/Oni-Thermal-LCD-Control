@@ -82,6 +82,8 @@ pub struct OniApp {
     media_search: Option<Entity<TextInput>>,
     theme_search: Option<Entity<TextInput>>,
     seen_generation: u64,
+    /// Display Studio / Sensor Studio 2 editors (crate::studio).
+    pub studio: crate::studio::StudioState,
 }
 
 impl OniApp {
@@ -92,6 +94,7 @@ impl OniApp {
         Self {
             model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0,
             studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, seen_generation: 0,
+            studio: Default::default(),
         }
     }
 
@@ -130,7 +133,11 @@ impl OniApp {
         for event in self.model.take_events() {
             match event {
                 UiEvent::Status(m) => self.flash(m),
-                UiEvent::Navigate(key) => if let Some(page) = Page::from_key(key) { self.navigate(page, cx) },
+                UiEvent::Navigate(key) => if let Some(page) = Page::from_key(key) {
+                    // "Edit in Display Studio" / "New Theme": open the theme the engine named
+                    if page == Page::Studio && let Some(id) = self.model.editing_theme() { self.studio.ds().open(&id); }
+                    self.navigate(page, cx)
+                },
             }
             dirty = true;
         }
@@ -189,6 +196,10 @@ impl OniApp {
             Command::SaveSettings(s) => {
                 self.palette = Palette::for_theme(&s.theme_name);
                 self.recolor_inputs(cx);
+            }
+            Command::EditTheme(id) => {
+                self.studio.ds().open(id);
+                self.navigate(Page::Studio, cx);
             }
             Command::CopyReport => {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.model.diagnostics()));
