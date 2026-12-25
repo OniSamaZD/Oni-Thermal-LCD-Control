@@ -18,3 +18,10 @@ serde_json = "1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Image work is unusably slow unoptimized; tests and debug runs keep realistic timing.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.oni-media]
+opt-level = 2

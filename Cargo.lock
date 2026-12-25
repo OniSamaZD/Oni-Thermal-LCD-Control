@@ -385,6 +385,7 @@ dependencies = [
  "jpeg-encoder",
  "oni-protocol",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
