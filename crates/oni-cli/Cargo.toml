@@ -1,6 +1,6 @@
 [package]
 name = "oni-cli"
-description = "Command-line tool for the ONI Rust engine: discover panels, send a photo"
+description = "Command-line tool for the ONI Rust engine: discover panels, send a photo, play media, soak tests, settings and sensor checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,12 @@ path = "src/main.rs"
 oni-protocol = { path = "../oni-protocol" }
 oni-media = { path = "../oni-media" }
 serde_json.workspace = true
+oni-core = { path = "../oni-core" }
+oni-sensors = { path = "../oni-sensors" }
 
 [target.'cfg(windows)'.dependencies]
 oni-usb = { path = "../oni-usb" }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101"
+features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"]

@@ -1,7 +1,12 @@
 //! oni-cli discover                       read-only: which reviewed panels are present (JSON)
 //! oni-cli render <dev> <image> <out.jpg> [mode] [quality]   prepare a frame without hardware
 //! oni-cli send <dev> <image> [mode] [quality] [seconds]     open the panel, send the frame, keep it for N seconds
-//! <dev> is 5408 or 5302.
+//! oni-cli play <dev> <media> [seconds] [fps] [quality] [mode] [--dry]   play photo/GIF/video through the engine
+//! oni-cli soak <seconds> <media-5408> <media-5302> [quality] [--dry]     both panels, CPU/RAM/FPS every second
+//! oni-cli settings-check [settings.json]   read-only: does the Rust store round-trip the file byte-for-byte?
+//! oni-cli sensors [seconds]                poll the sensor providers, print health and key readings
+//! <dev> is 5408 or 5302. --dry uses a validating fake panel instead of USB.
+mod engine_cmds;
 use std::path::Path;
 #[cfg(windows)]
 use std::time::Duration;
@@ -32,6 +37,9 @@ fn prepare(spec: &DeviceSpec, path: &str, mode: &str, quality: &str) -> (Vec<u8>
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = engine_cmds::dispatch(&args) {
+        std::process::exit(code);
+    }
     match args.first().map(String::as_str) {
         #[cfg(windows)]
         Some("discover") => {

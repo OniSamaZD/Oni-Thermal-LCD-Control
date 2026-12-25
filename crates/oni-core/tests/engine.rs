@@ -64,7 +64,6 @@ fn gif_plays_at_its_own_speed_and_reconnects_after_failure() {
     e.show_media(&gif).unwrap();
     std::thread::sleep(Duration::from_millis(1000));
     let n = panel.frames.load(Ordering::SeqCst);
-    eprintln!("{:?} {:?} {:?}", e.status().scheduler, e.status().session, e.status().state);
     assert!((12..=24).contains(&n), "20 FPS GIF for 1 s sent {n}");
     let st = e.status();
     assert!(st.scheduler.as_ref().unwrap().delivered >= 12);
