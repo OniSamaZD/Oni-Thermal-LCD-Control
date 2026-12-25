@@ -138,25 +138,13 @@ pub fn banner_parts(app: &mut OniApp, cx: &mut Context<OniApp>) -> (Vec<AnyEleme
                 .child(row().child(button("q-themes", "Themes", Some("themes"), Kind::Deep, &p, app.go(Page::Themes, cx))).child(button("q-studio", "Open Display Studio", Some("studio"), Kind::Primary, &p, app.go(Page::Studio, cx))));
             (actions, Some(any(right)))
         }
-        Page::Studio => {
-            let actions = vec![
-                b("s-new", "New Project", "plus-circle", Kind::Primary, Box::new(app.cmd(Command::NewTheme, cx))),
-                b("s-from", "From Media", "image", Kind::Normal, Box::new(app.go(Page::Media, cx))),
-                b("s-tpl", "From Template", "grid", Kind::Normal, Box::new(app.go(Page::Themes, cx))),
-                b("s-open", "Open Project", "folder", Kind::Normal, Box::new(app.cmd(Command::ImportTheme, cx))),
-            ];
-            let names: Vec<String> = app.model.displays().iter().map(|d| format!("{} ({} × {})", d.model, d.resolution.0, d.resolution.1)).collect();
-            let ids: Vec<String> = app.model.displays().iter().map(|d| d.id.clone()).collect();
-            let cur = app.display().map(|d| format!("{} ({} × {})", d.model, d.resolution.0, d.resolution.1)).unwrap_or_default();
-            let select = app.select("studio-target", &cur, names, Some(280.0), cx, move |this, i, _| this.selected_display = ids[i].clone());
-            let right = panel(&p).p(s(16.0)).gap(s(10.0)).bg(hsla(p.panel, 0.88))
-                .child(row().child(icon("monitor", 16.0, p.accent_hi)).child(text("Target Display", 14.0, FontWeight::SEMIBOLD, p.text)))
-                .child(row().child(select)
-                    .child(button("s-prev", "Preview", Some("play"), Kind::Deep, &p, |_, _, _| {}))
-                    .child(button("s-apply", "Apply to Display", Some("check"), Kind::Primary, &p, app.cmd(Command::ApplyTheme { display: app.selected_display.clone(), theme: "current".into(), over_media: false }, cx))));
-            (actions, Some(any(right)))
+        Page::Studio => crate::studio::display_studio::banner_parts(app, cx),
+        Page::Studio2 => {
+            let (mut v, right) = crate::studio::sensor_studio2::banner_parts(app, cx);
+            v.push(b("hw", "HWiNFO Sensors", "thermo", Kind::Normal, Box::new(app.cmd(Command::OpenHwinfo, cx))));
+            (v, right)
         }
-        Page::Studio2 | Page::Monitor => {
+        Page::Monitor => {
             let mut v = vec![b("hw", "HWiNFO Sensors", "thermo", Kind::Normal, Box::new(app.cmd(Command::OpenHwinfo, cx)))];
             if app.page == Page::Monitor { v.push(b("designer", "Open Designer", "grid", Kind::Primary, Box::new(app.cmd(Command::OpenDesigner, cx)))); }
             (v, None)
@@ -183,8 +171,8 @@ pub fn render_page(app: &mut OniApp, window: &mut Window, cx: &mut Context<OniAp
     let content_w = f32::from(window.viewport_size().width) / ui::scale() - 250.0 - 44.0;
     match app.page {
         Page::Home => home(app, content_w, cx),
-        Page::Studio => studio(app, content_w, cx),
-        Page::Studio2 => studio2(app, cx),
+        Page::Studio => crate::studio::display_studio::render(app, content_w, window, cx),
+        Page::Studio2 => crate::studio::sensor_studio2::render(app, content_w, window, cx),
         Page::Displays => displays(app, content_w, cx),
         Page::Devices => devices(app, content_w, cx),
         Page::Media => media(app, cx),
@@ -261,121 +249,6 @@ fn thumb(p: &Palette, path: &str, w: f32) -> Div {
     div().flex().flex_col().gap(s(6.0)).w(s(w))
         .child(div().w(s(w)).h(s(w * 0.5625)).rounded(s(9.0)).overflow_hidden().bg(gpui::black()).border_1().border_color(hsla(p.border_soft, 1.0)).children(image.map(|i| img(i).size_full().object_fit(ObjectFit::Cover))))
         .child(text(name, 12.0, FontWeight::MEDIUM, p.text).truncate())
-}
-
-fn studio(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement {
-    let p = app.palette;
-    let tabs = ["Canvas", "Widgets", "Layers", "Layouts", "Effects", "Animations"];
-    let tab_icons = ["grid", "gauge", "layers", "studio", "sparkle", "play"];
-    let tab_row = row().gap(s(6.0)).children(tabs.iter().enumerate().map(|(i, t)| {
-        let active = app.studio_tab == i;
-        let hover = hsla(p.panel_2, 0.9);
-        div().id(SharedString::from(format!("stab-{i}"))).flex().items_center().gap(s(6.0)).px(s(12.0)).h(s(32.0)).rounded(s(8.0)).cursor_pointer().text_size(s(13.0)).font_weight(FontWeight::SEMIBOLD)
-            .when(active, |d| d.bg(linear_gradient(90.0, linear_color_stop(p.accent, 0.0), linear_color_stop(p.accent_2, 1.0))).text_color(p.on_accent))
-            .when(!active, |d| d.text_color(p.muted).hover(move |st| st.bg(hover)))
-            .child(icon(tab_icons[i], 14.0, if active { p.on_accent } else { p.muted })).child(*t)
-            .on_click(cx.listener(move |this, _, _, cx| { this.studio_tab = i; cx.notify(); }))
-    }));
-    let tools = row().gap(s(6.0)).children(["undo", "redo", "minus"].iter().map(|n| ui::icon_button(SharedString::from(format!("st-{n}")), n, 32.0, &p, |_, _, _| {})))
-        .child(text("77%", 13.0, FontWeight::SEMIBOLD, p.text)).child(ui::icon_button("st-plus", "plus-circle", 32.0, &p, |_, _, _| {})).child(ui::icon_button("st-full", "fullscreen", 32.0, &p, |_, _, _| {}))
-        .child(ui::icon_button("st-grid", "grid", 32.0, &p, |_, _, _| {}));
-    let widgets = [("Sensor (Text)", "CPU, GPU, RAM, etc.", "thermo"), ("Gauge", "Circular / Arc / Ring", "gauge"), ("Graph", "History / Line / Area", "graph"), ("Clock & Date", "Time, Date", "clock"),
-                   ("Text", "Custom text / Style", "type"), ("Image", "PNG, JPG, WebP", "image"), ("Video / GIF", "MP4, GIF, WebM", "film"), ("Shape", "Rect, Circle, Line", "shape")];
-    let left = panel(&p).w(s(230.0)).flex_none().p(s(14.0)).gap(s(8.0))
-        .child(text("Add Widget", 14.0, FontWeight::SEMIBOLD, p.text))
-        .child(ui::field("Search widgets…", "", Some("search"), &p))
-        .children(widgets.iter().map(|(t, d, i)| {
-            let hover = hsla(p.panel_2, 0.9);
-            div().id(SharedString::from(format!("w-{t}"))).flex().items_center().gap(s(10.0)).p(s(8.0)).rounded(s(9.0)).cursor_pointer().hover(move |st| st.bg(hover))
-                .child(div().size(s(30.0)).rounded(s(8.0)).bg(hsla(p.panel_2, 0.9)).border_1().border_color(hsla(p.border_soft, 1.0)).flex().items_center().justify_center().child(icon(i, 15.0, p.accent_hi)))
-                .child(div().flex().flex_col().child(text(*t, 13.0, FontWeight::SEMIBOLD, p.text)).child(text(*d, 11.0, FontWeight::NORMAL, p.muted)))
-        }));
-    let theme = app.model.themes().into_iter().next();
-    let canvas_w = (w - 230.0 - 280.0 - 32.0 - 36.0).max(300.0);
-    let canvas_img = theme.as_ref().and_then(|t| preview::theme_preview(t.preview.as_deref(), t.foreground.as_deref(), (canvas_w * ui::scale()) as u32));
-    let center = panel(&p).flex_1().min_w_0().overflow_hidden().p(s(14.0))
-        .child(div().w_full().rounded(s(10.0)).p(s(12.0)).bg(p.tint(0x0a0614)).border_1().border_color(hsla(p.border_soft, 1.0))
-            .child(div().relative().w_full().h(s(canvas_w * 462.0 / 1920.0 + 40.0)).rounded(s(6.0)).overflow_hidden().bg(gpui::white()).p(s(14.0))
-                .child(div().size_full().bg(gpui::black()).children(canvas_img.map(|i| img(i).size_full().object_fit(ObjectFit::Contain))))
-                .child(div().absolute().top(s(20.0)).left(s(22.0)).text_size(s(10.0)).text_color(p.warn).child("ONI / APEX PRECISION"))))
-        .child(row().child(ui::icon_button("tl-play", "play", 30.0, &p, |_, _, _| {})).child(ui::icon_button("tl-next", "chevron-right", 30.0, &p, |_, _, _| {}))
-            .child(app.slider("timeline", 0.0, cx, |_, _, _| {})).child(text("00:00 / 00:00", 12.0, FontWeight::NORMAL, p.muted)).child(ui::icon_button("tl-loop", "loop", 30.0, &p, |_, _, _| {})));
-    let insp_tabs = ["Properties", "Style", "Animation"];
-    let fit = app.select("insp-fit", "Cover (Fill)", vec!["Cover (Fill)".into(), "Contain (Fit)".into(), "Stretch".into(), "Center".into()], None, cx, |_, _, _| {});
-    let fps = app.select("insp-fps", "24 FPS", ["10 FPS", "15 FPS", "24 FPS", "30 FPS"].map(String::from).to_vec(), None, cx, |_, _, _| {});
-    let right = panel(&p).w(s(280.0)).flex_none().p(s(14.0)).gap(s(10.0))
-        .child(row().child(icon("sliders", 15.0, p.accent_hi)).child(text("Inspector", 14.0, FontWeight::SEMIBOLD, p.text)).child(div().flex_1()).child(icon("x", 14.0, p.muted)))
-        .child(row().gap(s(4.0)).children(insp_tabs.iter().enumerate().map(|(i, t)| chip(SharedString::from(format!("itab-{i}")), t, app.inspector_tab == i, &p, cx.listener(move |this, _, _, cx| { this.inspector_tab = i; cx.notify(); })).px(s(4.0)).text_size(s(12.0)))))
-        .child(caption("MEDIA SOURCE", &p))
-        .child(card(&p).flex_row().items_center().gap(s(10.0)).p(s(8.0))
-            .child(div().size(s(40.0)).rounded(s(6.0)).bg(gpui::black()))
-            .child(div().flex().flex_col().flex_1().child(text("background.webp", 12.5, FontWeight::SEMIBOLD, p.text)).child(text("1920 × 462", 11.0, FontWeight::NORMAL, p.muted)))
-            .child(ui::icon_button("insp-folder", "folder", 30.0, &p, |_, _, _| {})))
-        .child(row().child(text("Fit Mode", 12.5, FontWeight::NORMAL, p.muted).w(s(86.0))).child(fit))
-        .child(row().child(text("Opacity", 12.5, FontWeight::NORMAL, p.muted).w(s(86.0))).child(app.slider("insp-opacity", 1.0, cx, |_, _, _| {})).child(text("100%", 12.0, FontWeight::SEMIBOLD, p.text)))
-        .child(row().child(text("Loop", 12.5, FontWeight::NORMAL, p.muted).w(s(86.0))).child(div().flex_1()).child(ui::switch("insp-loop", "", true, &p, |_, _, _| {})))
-        .child(row().child(text("Preview FPS", 12.5, FontWeight::NORMAL, p.muted).w(s(86.0))).child(fps))
-        .children(["Transform", "Border & Shadow", "Color & Effects"].iter().map(|t| card(&p).flex_row().items_center().p(s(10.0)).child(text(*t, 13.0, FontWeight::SEMIBOLD, p.text)).child(div().flex_1()).child(icon("chevron-right", 14.0, p.muted))));
-    let sensors = app.model.sensors();
-    let mini = |n: &str, v: Option<f32>, u: &str| row().gap(s(6.0)).child(text(n.to_string(), 11.5, FontWeight::BOLD, p.muted)).child(text(fmt_value(v, u).unwrap_or("—".into()), 11.5, FontWeight::SEMIBOLD, p.text));
-    let status = row().px(s(14.0)).py(s(10.0)).rounded(s(12.0)).border_1().border_color(hsla(p.border_soft, 1.0)).bg(hsla(p.panel, 0.9))
-        .child(app.select("sample-data", "Sample Data", vec!["Sample Data".into(), "Live Sensors".into()], Some(150.0), cx, |_, _, _| {}))
-        .child(div().w(s(16.0)))
-        .children(sensors.iter().filter(|x| ["cpu_load", "gpu_load", "ram", "fps"].contains(&x.key)).map(|x| mini(x.name, x.value, x.unit)))
-        .child(div().flex_1())
-        .child(text(format!("Project: {}", theme.map(|t| t.name).unwrap_or_else(|| "Untitled".into())), 12.0, FontWeight::NORMAL, p.muted))
-        .child(text("Auto Save: 00:04", 12.0, FontWeight::NORMAL, p.muted))
-        .child(icon("check", 14.0, p.good));
-    any(div().flex().flex_col().gap(s(14.0))
-        .child(row().child(tab_row).child(div().flex_1()).child(tools))
-        .child(div().flex().items_start().gap(s(16.0)).child(left).child(center).child(right))
-        .child(status))
-}
-
-fn studio2(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
-    let p = app.palette;
-    let palette_item = |name: &str, icon_name: &str| card(&p).items_center().p(s(10.0)).gap(s(6.0)).flex_1()
-        .child(div().size(s(46.0)).rounded(s(23.0)).border_2().border_color(hsla(p.accent_hi, 0.7)).flex().items_center().justify_center().child(icon(icon_name, 18.0, p.accent_hi)))
-        .child(text(name.to_string(), 11.5, FontWeight::MEDIUM, p.muted));
-    let left = panel(&p).w(s(250.0)).flex_none().p(s(14.0)).gap(s(8.0))
-        .child(text("Add widget", 14.0, FontWeight::SEMIBOLD, p.text))
-        .child(caption("GAUGES", &p))
-        .child(row().gap(s(8.0)).child(palette_item("Ring", "gauge")).child(palette_item("Needle gauge", "gauge")))
-        .child(row().gap(s(8.0)).child(palette_item("Thin ring", "gauge")).child(palette_item("Half gauge", "gauge")))
-        .child(caption("VALUES", &p))
-        .child(row().gap(s(8.0)).child(palette_item("Value", "type")).child(palette_item("Two values", "type")))
-        .child(caption("GRAPHS & BARS", &p))
-        .child(row().gap(s(8.0)).child(palette_item("Graph", "graph")).child(palette_item("Bar", "sliders")))
-        .child(row().mt(s(6.0)).child(text("Layers", 14.0, FontWeight::SEMIBOLD, p.text)).child(div().flex_1())
-            .children(["arrow-up", "arrow-down", "copy", "trash"].iter().map(|n| ui::icon_button(SharedString::from(format!("l2-{n}")), n, 28.0, &p, |_, _, _| {}))))
-        .child(card(&p).h(s(120.0)).items_center().justify_center().child(text("No layers yet", 12.0, FontWeight::NORMAL, p.faint)));
-    let d = app.display();
-    let size_label = d.as_ref().map(|d| format!("{} ({}×{})", d.short, d.resolution.0, d.resolution.1)).unwrap_or_default();
-    let aspect = d.as_ref().map(|d| d.resolution.1 as f32 / d.resolution.0 as f32).unwrap_or(0.25);
-    let center = panel(&p).flex_1().p(s(14.0))
-        .child(row().child(app.select("s2-size", &size_label, vec![size_label.clone()], Some(170.0), cx, |_, _, _| {}))
-            .child(ui::checkbox("s2-snap", "Snap", true, &p, |_, _, _| {}))
-            .child(div().flex_1())
-            .child(app.select("s2-display", "Display 1 (9.16\")", vec!["Display 1 (9.16\")".into(), "Display 2 (6.86\")".into()], Some(170.0), cx, |_, _, _| {}))
-            .child(app.select("s2-fps", "10 FPS", ["2 FPS", "5 FPS", "10 FPS", "15 FPS"].map(String::from).to_vec(), Some(100.0), cx, |_, _, _| {}))
-            .child(button("s2-send", "Send to LCD", Some("upload"), Kind::Primary, &p, |_, _, _| {})))
-        .child(div().w_full().h(s(360.0)).rounded(s(10.0)).bg(p.tint(0x0a0614)).border_1().border_color(hsla(p.border_soft, 1.0)).flex().items_center().justify_center()
-            .child(div().w(gpui::relative(0.86)).h(s(560.0 * aspect)).rounded(s(4.0)).border_1().border_color(p.accent_hi).bg(p.tint(0x05030a))));
-    let right = panel(&p).w(s(270.0)).flex_none().p(s(14.0)).gap(s(10.0))
-        .child(text("Background", 14.0, FontWeight::SEMIBOLD, p.text))
-        .child(caption("CONTENT", &p))
-        .child(row().child(text("Background", 12.5, FontWeight::NORMAL, p.muted).w(s(84.0))).child(app.select("s2-bg", "Color", vec!["Color".into(), "Image".into(), "Video / GIF".into(), "Gradient".into()], None, cx, |_, _, _| {})))
-        .child(row().child(text("Colour", 12.5, FontWeight::NORMAL, p.muted).w(s(84.0))).child(div().flex_1().child(ui::field("", "#0B0719", None, &p))))
-        .child(caption("EFFECTS", &p))
-        .child(text("Click a widget on the left to add it. Select a layer on the canvas to edit it: drag to move, corners to resize (Shift keeps ratio), arrow keys to nudge.", 12.0, FontWeight::NORMAL, p.muted));
-    any(div().flex().flex_col().gap(s(14.0))
-        .child(panel(&p).flex_row().items_center().p(s(12.0)).gap(s(10.0))
-            .child(text("New Studio 2 theme", 15.0, FontWeight::SEMIBOLD, p.text)).child(div().flex_1())
-            .child(app.select("s2-theme", "New Studio 2 theme · 9.16\"", vec!["New Studio 2 theme · 9.16\"".into()], Some(230.0), cx, |_, _, _| {}))
-            .child(button("s2-new", "New", None, Kind::Normal, &p, |_, _, _| {})).child(button("s2-save", "Save", Some("check"), Kind::Primary, &p, |_, _, _| {}))
-            .child(button("s2-more", "More", Some("chevron-down"), Kind::Normal, &p, |_, _, _| {}))
-            .child(ui::icon_button("s2-undo", "undo", 32.0, &p, |_, _, _| {})).child(ui::icon_button("s2-redo", "redo", 32.0, &p, |_, _, _| {})))
-        .child(div().flex().items_start().gap(s(16.0)).child(left).child(center).child(right)))
 }
 
 fn displays(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement {

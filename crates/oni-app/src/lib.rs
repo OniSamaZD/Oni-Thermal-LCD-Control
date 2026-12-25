@@ -7,6 +7,7 @@ pub mod model;
 pub mod pages;
 pub mod palette;
 pub mod preview;
+pub mod studio;
 pub mod ui;
 
 use std::borrow::Cow;

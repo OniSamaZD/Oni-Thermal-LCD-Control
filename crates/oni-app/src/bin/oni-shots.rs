@@ -28,6 +28,7 @@ fn main() {
                     model.settings.theme_name = theme_c.clone();
                     let mut app = OniApp::new(Box::new(model));
                     app.open_page(page);
+                    if matches!(page, Page::Studio | Page::Studio2) { studio_state(&mut app, page, "default"); }
                     let _ = cx;
                     app
                 })).unwrap();
@@ -41,6 +42,76 @@ fn main() {
                 println!("{name}");
                 cx.update_window(win.into(), |_, window, _| window.remove_window()).ok();
             }
+            // extra editor states for the two studio pages
+            for page in pages.iter().copied().filter(|p| matches!(p, Page::Studio | Page::Studio2)) {
+                let states: &[&str] = if page == Page::Studio { &["empty", "selected", "inspector", "686"] } else { &["empty", "selected", "686"] };
+                for state in states {
+                    let (media, themes_dir, theme_c, st) = (media.clone(), themes_dir.clone(), theme.clone(), state.to_string());
+                    let win = cx.open_window(size(px(w), px(h)), move |_, cx| cx.new(|cx| {
+                        let mut model = MockModel::demo(media, themes_dir);
+                        model.settings.theme_name = theme_c.clone();
+                        let mut app = OniApp::new(Box::new(model));
+                        app.open_page(page);
+                        studio_state(&mut app, page, &st);
+                        let _ = cx;
+                        app
+                    })).unwrap();
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(320));
+                    cx.update_window(win.into(), |_, window, _| window.refresh()).ok();
+                    cx.run_until_parked();
+                    let img = cx.capture_screenshot(win.into()).unwrap();
+                    let name = format!("{}-{}-{state}-{}x{}.png", theme.replace(' ', "").to_lowercase(), page.key(), w as u32, h as u32);
+                    img.save(out.join(&name)).unwrap();
+                    println!("{name}");
+                    cx.update_window(win.into(), |_, window, _| window.remove_window()).ok();
+                }
+            }
         }
+    }
+}
+
+/// Studio editors on throw-away folders (never %LOCALAPPDATA%), no timers, in a named state.
+fn studio_state(app: &mut OniApp, page: Page, state: &str) {
+    use oni_app::studio::StudioState;
+    let root = std::env::temp_dir().join("oni-shots-studio").join(format!("{}-{state}", page.key()));
+    let _ = std::fs::remove_dir_all(&root);
+    let builtin = std::env::var("ONI_SHOTS_THEMES").map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../oni-themes/assets/sensor-themes")));
+    for d in ["user", "s2"] { std::fs::create_dir_all(root.join(d)).unwrap(); }
+    let mut st = StudioState::with_dirs(root.join("user"), builtin, root.join("s2"));
+    st.timers = false;
+    app.studio = st;
+    if page == Page::Studio {
+        let ds = app.studio.ds();
+        let want = if state == "686" { "686" } else { "916" };
+        if let Some(id) = ds.doc.store.list_builtin().iter().map(|t| t.theme.id.clone()).find(|id| id.ends_with(want)) { ds.open(&id); }
+        match state {
+            "empty" => ds.new_theme("0416:5408"),
+            "selected" => {
+                ds.selection = ds.layers().iter().rev().take(3).map(|e| e.id.clone()).collect();
+                app.studio.ds_left_tab = 2;
+            }
+            "inspector" => {
+                let layers = ds.layers(); let id = layers.iter().find(|e| e.r#type.contains("gauge") || e.r#type.contains("bar") || e.r#type == "sensor_value").or(layers.first()).map(|e| e.id.clone());
+                ds.selection = id.into_iter().collect();
+                app.studio.ds_open_sections = vec!["Geometry", "Appearance", "Sensor", "Gauge / Bar"];
+                app.studio.ds_left_tab = 0;
+            }
+            _ => {}
+        }
+        app.studio.ds().touch();
+    } else {
+        let s2 = app.studio.s2();
+        let demo = |s2: &mut oni_app::studio::Studio2Editor| {
+            for (kind, o) in [("ring", r#"{"x": 40, "y": 40}"#), ("graph", r#"{"x": 360, "y": 60, "grid": true}"#), ("sensor", r#"{"x": 900, "y": 120}"#), ("time", r#"{"x": 1400, "y": 150}"#)] { s2.add_layer(kind, o, None); }
+        };
+        match state {
+            "empty" => {}
+            "686" => { s2.change_display("0416:5302"); demo(s2); }
+            "selected" | "default" => { demo(s2); if state == "default" { s2.select(""); } }
+            _ => {}
+        }
+        s2.touch();
     }
 }

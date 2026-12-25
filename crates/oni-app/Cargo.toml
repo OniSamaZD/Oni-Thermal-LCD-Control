@@ -27,3 +27,9 @@ gpui_renderer_wgpu = { version = "0.3.0", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 smallvec = "1"
 anyhow = "1"
+oni-themes = { path = "../oni-themes" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[dev-dependencies]
+tempfile = "3"

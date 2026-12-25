@@ -71,6 +71,8 @@ pub struct OniApp {
     pub inspector_tab: usize,
     pub status: Option<SharedString>,
     pub maximized: bool,
+    /// Display Studio / Sensor Studio 2 editors (crate::studio).
+    pub studio: crate::studio::StudioState,
 }
 
 impl OniApp {
@@ -78,7 +80,7 @@ impl OniApp {
         let draft = model.settings();
         let palette = Palette::for_theme(&draft.theme_name);
         let selected_display = model.displays().first().map(|d| d.id.clone()).unwrap_or_default();
-        Self { model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0, studio_tab: 0, inspector_tab: 0, status: None, maximized: false }
+        Self { model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0, studio_tab: 0, inspector_tab: 0, status: None, maximized: false, studio: Default::default() }
     }
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
