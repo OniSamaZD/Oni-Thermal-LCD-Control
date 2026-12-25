@@ -305,8 +305,8 @@ pub mod bundle {
                 }
             }
         }
-        if crate::py::truthy(data.get("media_included").unwrap_or(&Value::Null)) {
-            if let Some(dir) = media_directory {
+        if crate::py::truthy(data.get("media_included").unwrap_or(&Value::Null))
+            && let Some(dir) = media_directory {
                 std::fs::create_dir_all(dir).map_err(io)?;
                 for devices in data["profiles"].as_object_mut().unwrap().values_mut() {
                     for raw in devices.as_object_mut().unwrap().values_mut() {
@@ -319,7 +319,6 @@ pub mod bundle {
                     }
                 }
             }
-        }
         if let Some(dir) = media_directory {
             let asset_dir = dir.join("theme-assets");
             std::fs::create_dir_all(&asset_dir).map_err(io)?;
@@ -503,8 +502,8 @@ pub mod profile {
         } else if crate::py::truthy(&profile_data["media"]) {
             profile_data.insert("media".into(), json!(""));
         }
-        if let Some(Value::Object(l)) = layout.as_mut() {
-            if l.get("background_source") == Some(&json!("custom_image")) && l.get("background_image").is_some_and(crate::py::truthy) {
+        if let Some(Value::Object(l)) = layout.as_mut()
+            && l.get("background_source") == Some(&json!("custom_image")) && l.get("background_image").is_some_and(crate::py::truthy) {
                 let bg = PathBuf::from(l["background_image"].as_str().unwrap_or(""));
                 let sfx = suffix(&bg.to_string_lossy());
                 if bg.is_file() && BACKGROUND_EXTENSIONS.contains(&sfx.as_str()) {
@@ -518,7 +517,6 @@ pub mod profile {
                     l.insert("background_image".into(), json!(""));
                 }
             }
-        }
         let total: u64 = assets.iter().filter_map(|(s, _)| std::fs::metadata(s).ok()).map(|m| m.len()).sum();
         if total > MAX_PACKAGE_BYTES {
             return perr("profile assets exceed the package limit");
@@ -618,8 +616,8 @@ pub mod profile {
         if layout.as_ref().is_some_and(|l| !l.is_object()) {
             return perr("monitor layout must be an object or null");
         }
-        if let Some(Value::Object(l)) = layout.as_mut() {
-            if l.get("background_image").is_some_and(crate::py::truthy) {
+        if let Some(Value::Object(l)) = layout.as_mut()
+            && l.get("background_image").is_some_and(crate::py::truthy) {
                 let bm = crate::py::py_str(&l["background_image"]);
                 safe_member(&bm)?;
                 let sfx = suffix(&bm);
@@ -637,7 +635,6 @@ pub mod profile {
                     l.insert("background_image".into(), json!(dest.to_string_lossy()));
                 }
             }
-        }
         match compatibility {
             Compatibility::Mismatch => warnings.push("The source and selected displays have different resolutions or aspect ratios; crop, zoom, positioning and sensor layout may require adjustment.".into()),
             Compatibility::Unknown => warnings.push("The source device metadata is incomplete; compatibility is unknown.".into()),

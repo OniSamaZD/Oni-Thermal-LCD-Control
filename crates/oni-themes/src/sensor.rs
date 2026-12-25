@@ -174,18 +174,16 @@ impl SensorSource for RecordSource<'_> {
             return canonical[0].resolved(binding);
         }
         if canonical.len() > 1 {
-            if let Some(alias) = alias {
-                if let Some(i) = (self.semantic)(alias, &canonical) {
+            if let Some(alias) = alias
+                && let Some(i) = (self.semantic)(alias, &canonical) {
                     return canonical[i].resolved(binding);
                 }
-            }
             return canonical[0].resolved(binding);
         }
-        if let Some(alias) = alias {
-            if let Some(i) = (self.semantic)(alias, &self.records) {
+        if let Some(alias) = alias
+            && let Some(i) = (self.semantic)(alias, &self.records) {
                 return self.records[i].resolved(binding);
             }
-        }
         ResolvedSensor::missing(binding)
     }
 }

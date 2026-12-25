@@ -34,14 +34,13 @@ fn home_dir() -> Option<PathBuf> { std::env::var_os("USERPROFILE").or_else(|| st
 
 /// `assets/sensor-themes` next to the executable (or in this crate during development).
 pub fn default_builtin_theme_directory() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             let candidate = dir.join("assets").join("sensor-themes");
             if candidate.is_dir() {
                 return candidate;
             }
         }
-    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("sensor-themes")
 }
 

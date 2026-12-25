@@ -56,7 +56,7 @@ impl Default for DisplayProfile {
 }
 
 impl DisplayProfile {
-    const FIELDS: [&'static str; 19] = ["media", "fit_mode", "rotation", "fps", "playing", "pan_x", "pan_y", "zoom", "quality", "brightness", "desired_playback_state", "output_mode", "sensor_template", "preview_scale", "media_type", "media_by_type", "sensor_theme_id", "sensor_theme_fps", "theme_overlay_opacity"];
+    pub const FIELDS: [&'static str; 19] = ["media", "fit_mode", "rotation", "fps", "playing", "pan_x", "pan_y", "zoom", "quality", "brightness", "desired_playback_state", "output_mode", "sensor_template", "preview_scale", "media_type", "media_by_type", "sensor_theme_id", "sensor_theme_fps", "theme_overlay_opacity"];
 
     /// Lenient per-field load; "0.2" FPS migrates to "0.1" (retired row), like the Python store.
     pub fn from_value(v: &Value) -> Self {
@@ -299,6 +299,10 @@ impl AppSettings {
 
     pub fn to_json(&self) -> String { dumps_indent2(&self.to_value()) }
 
+    /// The exact file text Python writes: `Path.write_text` is text mode, so on Windows every `\n`
+    /// becomes `\r\n` (JSON strings never hold a raw newline, so the replacement is safe).
+    pub fn to_file_text(&self) -> String { file_newlines(self.to_json(), cfg!(windows)) }
+
     /// The profile of `device` in the active profile (created from defaults when missing).
     pub fn display_profile(&mut self, device: &str) -> &mut DisplayProfile {
         let active = self.active_profile.clone();
@@ -341,9 +345,24 @@ impl SettingsStore {
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, value.to_json())?;
+        std::fs::write(&tmp, value.to_file_text())?;
         std::fs::rename(&tmp, &self.path)
     }
+}
+
+/// `\n` → `\r\n` when `crlf` (Windows text-mode output), unchanged otherwise.
+pub fn file_newlines(text: String, crlf: bool) -> String { if crlf { text.replace('\n', "\r\n") } else { text } }
+
+/// First byte offset where `a` and `b` differ (None when equal), with up to 24 bytes of escaped
+/// context from each side, for settings-check diagnostics.
+pub fn first_difference(a: &str, b: &str) -> Option<(usize, String, String)> {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let i = x.iter().zip(y).position(|(p, q)| p != q).unwrap_or_else(|| x.len().min(y.len()));
+    if i == x.len() && i == y.len() {
+        return None;
+    }
+    let ctx = |s: &[u8]| s[i.min(s.len())..(i + 24).min(s.len())].escape_ascii().to_string();
+    Some((i, ctx(x), ctx(y)))
 }
 
 /// `%LOCALAPPDATA%\OniThermalLcd` (logs, settings, themes live here).

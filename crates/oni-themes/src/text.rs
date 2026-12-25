@@ -152,12 +152,11 @@ impl FontLibrary {
         }
         let mut found = None;
         for path in self.candidates(key) {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if let Some(face) = Face::parse(bytes) {
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Some(face) = Face::parse(bytes) {
                     found = Some(face);
                     break;
                 }
-            }
         }
         let face = found.unwrap_or_else(|| Face::parse(if key.bold { INTER_BOLD.to_vec() } else { INTER_REGULAR.to_vec() }).expect("bundled font"));
         self.cache.lock().unwrap().insert(key.clone(), Some(face.clone()));

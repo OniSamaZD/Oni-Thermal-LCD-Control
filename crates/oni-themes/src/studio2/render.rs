@@ -36,12 +36,11 @@ struct Lru<V> {
 impl<V> Lru<V> {
     fn new(limit: usize) -> Self { Self { map: HashMap::new(), order: VecDeque::new(), limit } }
     fn get(&mut self, k: &str) -> Option<&V> {
-        if self.map.contains_key(k) {
-            if let Some(i) = self.order.iter().position(|x| x == k) {
+        if self.map.contains_key(k)
+            && let Some(i) = self.order.iter().position(|x| x == k) {
                 let key = self.order.remove(i).unwrap();
                 self.order.push_back(key);
             }
-        }
         self.map.get(k)
     }
     fn insert(&mut self, k: String, v: V) {
@@ -459,11 +458,10 @@ impl Studio2Renderer {
     fn background_image(&mut self, doc: &Value, asset_root: Option<&FsPath>, w: u32, h: u32, transparent: bool) -> Pixmap {
         let bg = &doc["background"];
         let key = format!("{}|{w}|{h}|{:?}|{transparent}", bg, asset_root);
-        if let Some((k, img)) = &self.background {
-            if *k == key {
+        if let Some((k, img)) = &self.background
+            && *k == key {
                 return img.clone();
             }
-        }
         let mut image = Pixmap::new(w, h).unwrap();
         let base = qt::premultiply(col(bg, "color"));
         image.pixels_mut().fill(base);
@@ -483,12 +481,11 @@ impl Studio2Renderer {
                 let paint = Paint { shader, anti_alias: true, ..Default::default() };
                 image.fill_rect(Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(), &paint, Transform::identity(), None);
             }
-        } else if (kind == "image" || kind == "video") && !s(bg, "asset").is_empty() {
-            if let Some(src) = self.asset(asset_root, &s(bg, "asset"), kind == "video") {
+        } else if (kind == "image" || kind == "video") && !s(bg, "asset").is_empty()
+            && let Some(src) = self.asset(asset_root, &s(bg, "asset"), kind == "video") {
                 let target = fit_rect(src.width(), src.height(), R::new(0.0, 0.0, w as f64, h as f64), &s(bg, "fit"));
                 draw_into(&mut image, Transform::identity(), &src, target, None);
             }
-        }
         let px = bg["pixelate"].as_i64().unwrap_or(0);
         if px != 0 {
             image = pixelate(&image, px);
