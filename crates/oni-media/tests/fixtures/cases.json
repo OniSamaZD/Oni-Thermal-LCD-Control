@@ -1,0 +1,74 @@
+[
+ {
+  "name": "fit",
+  "size": [
+   1920,
+   462
+  ],
+  "mode": "Fit",
+  "pan_x": 0,
+  "pan_y": 0,
+  "zoom": 1.0,
+  "brightness": 100
+ },
+ {
+  "name": "fill",
+  "size": [
+   1280,
+   480
+  ],
+  "mode": "Fill",
+  "pan_x": 0,
+  "pan_y": 0,
+  "zoom": 1.0,
+  "brightness": 100
+ },
+ {
+  "name": "stretch",
+  "size": [
+   1280,
+   480
+  ],
+  "mode": "Stretch",
+  "pan_x": 0,
+  "pan_y": 0,
+  "zoom": 1.0,
+  "brightness": 100
+ },
+ {
+  "name": "center",
+  "size": [
+   1920,
+   462
+  ],
+  "mode": "Center",
+  "pan_x": 0,
+  "pan_y": 0,
+  "zoom": 1.0,
+  "brightness": 100
+ },
+ {
+  "name": "zoom",
+  "size": [
+   1920,
+   462
+  ],
+  "mode": "Fit",
+  "pan_x": 120,
+  "pan_y": -40,
+  "zoom": 1.7,
+  "brightness": 80
+ },
+ {
+  "name": "small",
+  "size": [
+   1280,
+   480
+  ],
+  "mode": "Fill",
+  "pan_x": -300,
+  "pan_y": 10,
+  "zoom": 0.4,
+  "brightness": 100
+ }
+]

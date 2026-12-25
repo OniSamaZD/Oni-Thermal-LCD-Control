@@ -1,0 +1,47 @@
+{
+ "p5408_a": {
+  "writes": 11,
+  "total": 45056,
+  "sha256": "d6b19dda86ec9e6ab6561ac2244325249f9c3476e910de1e0d812cc342eabc77",
+  "lens": [
+   4096,
+   4096
+  ]
+ },
+ "p5408_q30": {
+  "writes": 6,
+  "total": 24576,
+  "sha256": "ef66140fdd9e763e7b440bdd91d34825be109ac8bbdf22bba92737b7847ebdb9",
+  "lens": [
+   4096,
+   4096
+  ]
+ },
+ "p5302_a": {
+  "writes": 73,
+  "total": 37376,
+  "sha256": "18855887c603f1653314ba0f80d8e89e24f873836ec036624aadd6e045b62954",
+  "lens": [
+   512,
+   512
+  ]
+ },
+ "p5302_q95": {
+  "writes": 108,
+  "total": 55296,
+  "sha256": "ba5658ad174248facc50850d855fcffb74305ed36a9a1c87e0cd91eda6eea1e9",
+  "lens": [
+   512,
+   512
+  ]
+ },
+ "p5408_div": {
+  "writes": 6,
+  "total": 24576,
+  "sha256": "c929fbd59ec44b298e0850d7f6d3ccc718654758811e5b93bdabda1a05c02d1b",
+  "lens": [
+   4096,
+   4096
+  ]
+ }
+}
