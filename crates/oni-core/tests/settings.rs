@@ -62,3 +62,26 @@ fn save_is_atomic_and_reloads() {
     assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
     assert_eq!(store.load(), s);
 }
+
+#[test]
+fn windows_text_mode_file_round_trips_byte_for_byte() {
+    // Python's Path.write_text on Windows writes CRLF; the Windows store must write the same bytes.
+    let crlf = fixture("py_custom_windows.json");
+    assert!(crlf.contains("\r\n"));
+    let s = AppSettings::from_value(&serde_json::from_str(&crlf).unwrap());
+    assert_eq!(oni_core::settings::file_newlines(s.to_json(), true), crlf);
+    assert_eq!(oni_core::settings::file_newlines(s.to_json(), false), fixture("py_custom.json"));
+    assert_eq!(s.to_file_text(), if cfg!(windows) { crlf.clone() } else { fixture("py_custom.json") });
+    // a CRLF file loads identically to the LF one
+    let lf = AppSettings::from_value(&serde_json::from_str(&fixture("py_custom.json")).unwrap());
+    assert_eq!(s.to_json(), lf.to_json());
+}
+
+#[test]
+fn first_difference_reports_offset_and_context() {
+    use oni_core::settings::first_difference;
+    assert_eq!(first_difference("abc", "abc"), None);
+    let (at, a, b) = first_difference("{\r\n  \"x\"", "{\n  \"x\"").unwrap();
+    assert_eq!((at, a.as_str(), b.as_str()), (1, "\\r\\n  \\\"x\\\"", "\\n  \\\"x\\\""));
+    assert_eq!(first_difference("ab", "abc").unwrap().0, 2);
+}
