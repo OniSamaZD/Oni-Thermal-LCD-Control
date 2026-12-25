@@ -318,6 +318,9 @@ impl UiModel for LiveModel {
 
 const HISTORY: usize = 40;
 
+/// Latest provider values and provider health lines, written by the sensor thread.
+type SensorSlot = Arc<Mutex<(Arc<Vec<SensorValue>>, Vec<String>)>>;
+
 /// (UI key, name, icon, semantic alias, unit shown)
 const SENSOR_TILES: [(&str, &str, &str, &str, &str); 9] = [
     ("cpu_temp", "CPU Temp", "thermo", "cpu_temp", "°C"),
@@ -344,7 +347,7 @@ struct Backend {
     theme_list: Vec<StoredTheme>,
     thumbs: PathBuf,
     runtime: SensorThemeOutputRuntime,
-    sensors: Arc<Mutex<(Arc<Vec<SensorValue>>, Vec<String>)>>,
+    sensors: SensorSlot,
     sensor_interval: Arc<AtomicU64>,
     sensor_stop: Arc<AtomicBool>,
     sensor_thread: Option<JoinHandle<()>>,
@@ -429,11 +432,10 @@ impl Backend {
         }
         let profile = self.profile(device);
         let mode = self.settings.output_modes.get(device).cloned().unwrap_or_else(|| profile.output_mode.clone());
-        if let Some(e) = self.engines.get_mut(device) {
-            if let Err(err) = e.apply_profile(&DisplayProfile { output_mode: if mode == "hardware_monitor" { "media".into() } else { profile.output_mode.clone() }, ..profile.clone() }) {
+        if let Some(e) = self.engines.get_mut(device)
+            && let Err(err) = e.apply_profile(&DisplayProfile { output_mode: if mode == "hardware_monitor" { "media".into() } else { profile.output_mode.clone() }, ..profile.clone() }) {
                 self.errors.insert(device.into(), err);
             }
-        }
         let theme = self.settings.sensor_theme_ids.get(device).cloned().unwrap_or_else(|| profile.sensor_theme_id.clone());
         if !theme.is_empty() && (mode == "hardware_monitor" || mode == "media_with_sensor_overlay") {
             let _ = self.apply_theme(device, &theme, mode == "media_with_sensor_overlay");
@@ -698,9 +700,8 @@ impl Backend {
                         let _ = e.set_overlay(None);
                         let media = e.profile().media.clone();
                         e.ownership.transition(CoreMode::Media);
-                        if !media.is_empty() {
-                            if let Err(err) = e.show_media(Path::new(&media)) { self.shared.event(UiEvent::Status(err)); }
-                        }
+                        if !media.is_empty()
+                            && let Err(err) = e.show_media(Path::new(&media)) { self.shared.event(UiEvent::Status(err)); }
                     }
                     self.remember(&d);
                 }
@@ -845,9 +846,8 @@ impl Backend {
         self.sensor_interval.store(self.settings.sensor_interval_ms as u64, Ordering::SeqCst);
         let auto = self.settings.auto_reconnect;
         for e in self.engines.values_mut() { e.auto_reconnect = auto; }
-        if startup_changed && self.autostart {
-            if let Err(e) = self.write_startup(true) { self.shared.event(UiEvent::Status(format!("Startup entry: {e}"))); }
-        }
+        if startup_changed && self.autostart
+            && let Err(e) = self.write_startup(true) { self.shared.event(UiEvent::Status(format!("Startup entry: {e}"))); }
         self.save_now();
     }
 
@@ -1045,9 +1045,8 @@ impl Backend {
                 Some(if *key == "vram" && (s.unit().eq_ignore_ascii_case("mb") || n > 256.0) { n / 1024.0 } else { n })
             });
             let h = self.history.entry(key).or_default();
-            if sample {
-                if let Some(n) = v { h.push_back(n); while h.len() > HISTORY { h.pop_front(); } }
-            }
+            if sample
+                && let Some(n) = v { h.push_back(n); while h.len() > HISTORY { h.pop_front(); } }
             Sensor { key, name, icon, value: v, unit, history: h.iter().copied().collect() }
         }).collect()
     }

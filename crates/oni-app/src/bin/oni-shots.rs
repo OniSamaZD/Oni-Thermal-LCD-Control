@@ -16,6 +16,9 @@ fn main() {
     let pages: Vec<Page> = args.get(3).filter(|s| *s != "all").map(|s| s.split(',').filter_map(Page::from_key).collect()).unwrap_or(Page::ALL.to_vec());
     let media = std::env::var("ONI_SHOTS_MEDIA").ok().map(std::path::PathBuf::from);
     let themes_dir = std::env::var("ONI_SHOTS_THEMES").ok().map(std::path::PathBuf::from);
+    // ONI_SHOTS_CLASSIC=1: the Classic layout; ONI_SHOTS_LIVE=1: live text inputs / refresh loop as in the app
+    let classic = std::env::var("ONI_SHOTS_CLASSIC").as_deref() == Ok("1");
+    let live = std::env::var("ONI_SHOTS_LIVE").as_deref() == Ok("1");
     let ts = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Inter"));
     let mut cx = HeadlessAppContext::with_platform(ts, Arc::new(oni_app::icons::Assets), gpui_platform::current_headless_renderer);
     cx.update(|cx| { cx.text_system().add_fonts(oni_app::fonts()).unwrap(); });
@@ -26,9 +29,10 @@ fn main() {
                 let win = cx.open_window(size(px(w), px(h)), move |_, cx| cx.new(|cx| {
                     let mut model = MockModel::demo(media, themes_dir);
                     model.settings.theme_name = theme_c.clone();
+                    model.settings.classic_layout = classic;
                     let mut app = OniApp::new(Box::new(model));
                     app.open_page(page);
-                    let _ = cx;
+                    if live { app.attach(cx); }
                     app
                 })).unwrap();
                 cx.run_until_parked();
@@ -36,7 +40,7 @@ fn main() {
                 cx.update_window(win.into(), |_, window, _| window.refresh()).ok();
                 cx.run_until_parked();
                 let img = cx.capture_screenshot(win.into()).unwrap();
-                let name = format!("{}-{}-{}x{}.png", theme.replace(' ', "").to_lowercase(), page.key(), w as u32, h as u32);
+                let name = format!("{}{}-{}-{}x{}.png", if classic { "classic-" } else { "" }, theme.replace(' ', "").to_lowercase(), page.key(), w as u32, h as u32);
                 img.save(out.join(&name)).unwrap();
                 println!("{name}");
                 cx.update_window(win.into(), |_, window, _| window.remove_window()).ok();

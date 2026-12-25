@@ -139,9 +139,8 @@ impl OniApp {
             self.status_until = None;
             dirty = true;
         }
-        if !self.model.displays().iter().any(|d| d.id == self.selected_display) {
-            if let Some(first) = self.model.displays().first() { self.selected_display = first.id.clone(); dirty = true; }
-        }
+        if !self.model.displays().iter().any(|d| d.id == self.selected_display)
+            && let Some(first) = self.model.displays().first() { self.selected_display = first.id.clone(); dirty = true; }
         if dirty { cx.notify(); }
     }
 

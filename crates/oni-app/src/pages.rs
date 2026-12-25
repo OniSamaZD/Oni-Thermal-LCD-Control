@@ -1,5 +1,7 @@
 //! Every page of the shell. Content comes from the [`UiModel`]; commands go back through `OniApp::send`.
 
+#![allow(clippy::type_complexity)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -48,7 +50,7 @@ impl OniApp {
             .child(div().absolute().left(gpui::relative(v)).ml(s(-9.0)).size(s(18.0)).rounded(s(9.0)).bg(gpui::white()).border_2().border_color(p.accent)
                 .shadow(vec![gpui::BoxShadow { color: hsla(p.accent, 0.5), offset: gpui::point(px(0.), px(0.)), blur_radius: s(8.0), spread_radius: px(0.), inset: false }]))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { if let Some(v) = pos(&b2, e.position.x) { c1(this, v, cx); cx.notify(); } }))
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| { if e.pressed_button == Some(MouseButton::Left) { if let Some(v) = pos(&b3, e.position.x) { c2(this, v, cx); cx.notify(); } } }))
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| { if e.pressed_button == Some(MouseButton::Left) && let Some(v) = pos(&b3, e.position.x) { c2(this, v, cx); cx.notify(); } }))
             .into_any_element()
     }
 

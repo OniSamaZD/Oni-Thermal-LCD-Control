@@ -215,7 +215,7 @@ impl UiModel for MockModel {
                 let folder = dir.join(format!("{base}-{size}"));
                 if !folder.is_dir() { continue; }
                 let pretty: String = base.trim_start_matches("premium-").split('-').map(|w| w.to_uppercase()).collect::<Vec<_>>().join(" ");
-                let name = if base.starts_with("oni-") { pretty.replacen("ONI ", "ONI ", 1) } else { pretty };
+                let name = pretty;
                 let label = if size == "916" { "9.16\"" } else { "6.86\"" };
                 out.push(ThemeItem {
                     id: format!("{base}-{size}"), name: format!("{name} · {label}"), size_label: label.into(), builtin: true, favorite: base == "oni-apex", layers: 21,
