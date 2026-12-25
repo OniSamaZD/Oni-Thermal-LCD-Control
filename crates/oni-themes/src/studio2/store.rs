@@ -9,6 +9,9 @@ use serde_json::Value;
 use super::{Studio2Error, Studio2Theme, asset_references, normalize_document, to_json, valid_doc_id};
 
 pub fn default_root() -> PathBuf {
+    if let Some(dir) = crate::store::settings_dir_override() {
+        return dir.join("studio2");
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     base.join("OniThermalLcd").join("studio2")
 }

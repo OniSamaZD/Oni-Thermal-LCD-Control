@@ -40,7 +40,7 @@ oni-media = { path = "../oni-media" }
 oni-usb = { path = "../oni-usb" }
 rfd = { version = "0.18", default-features = false }
 tray-icon = "0.29"
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
 
 [dev-dependencies]
 tempfile = "3"

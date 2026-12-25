@@ -189,6 +189,8 @@ pub struct Snapshot {
     pub provider_sensors: Vec<(String, String)>,
     /// display -> sensor theme / Studio 2 id it shows
     pub active_themes: HashMap<String, String>,
+    /// `window_geometry` when `remember_window_position` is on and it is a full rect.
+    pub window_geometry: Option<Vec<i64>>,
 }
 
 struct Shared {
@@ -287,6 +289,7 @@ impl UiModel for LiveModel {
     fn runtime(&self) -> RuntimeStats { self.snap().runtime.clone() }
     fn diagnostics(&self) -> String { self.snap().diagnostics.clone() }
     fn editing_theme(&self) -> Option<String> { self.snap().editing_theme.clone() }
+    fn window_geometry(&self) -> Option<Vec<i64>> { self.snap().window_geometry.clone() }
     fn generation(&self) -> u64 { self.shared.generation.load(Ordering::SeqCst) }
     fn take_events(&mut self) -> Vec<UiEvent> { std::mem::take(&mut *self.shared.events.lock().unwrap()) }
 
@@ -685,6 +688,14 @@ impl Backend {
             Command::Play(d) => self.play(&d),
             Command::Pause(d) => self.pause(&d),
             Command::Stop(d) => self.stop(&d),
+            Command::SaveWindowGeometry(geometry, maximized) => {
+                // gui.py shutdown(): normalGeometry() + isMaximized(), only with remember_window_position
+                if self.settings.remember_window_position && geometry.len() == 4 && (self.settings.window_geometry != geometry || self.settings.window_maximized != maximized) {
+                    self.settings.window_geometry = geometry;
+                    self.settings.window_maximized = maximized;
+                    self.dirty();
+                }
+            }
             Command::PauseAll => {
                 for d in self.engines.keys().cloned().collect::<Vec<_>>() {
                     if let Some(e) = self.engines.get_mut(&d) { e.pause(); }
@@ -1008,6 +1019,7 @@ impl Backend {
             values: live_values(&values),
             provider_sensors: values.iter().map(|v| (v.definition.qualified_id(), format!("{} · {}", v.name(), v.provider()))).collect(),
             active_themes: self.settings.sensor_theme_ids.iter().filter(|(d, _)| self.runtime.state(d).is_some()).map(|(d, t)| (d.clone(), t.clone())).collect(),
+            window_geometry: (self.settings.remember_window_position && self.settings.window_geometry.len() == 4).then(|| self.settings.window_geometry.clone()),
         }
     }
 

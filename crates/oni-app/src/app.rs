@@ -82,6 +82,8 @@ pub struct OniApp {
     media_search: Option<Entity<TextInput>>,
     theme_search: Option<Entity<TextInput>>,
     seen_generation: u64,
+    /// Window geometry waiting to be saved (sent once the window has stopped moving).
+    pending_geometry: Option<(Vec<i64>, bool, Instant)>,
     /// Display Studio / Sensor Studio 2 editors (crate::studio).
     pub studio: crate::studio::StudioState,
 }
@@ -93,7 +95,7 @@ impl OniApp {
         let selected_display = model.displays().first().map(|d| d.id.clone()).unwrap_or_default();
         Self {
             model, page: Page::Home, previous_rail: Some(0), palette, draft, selected_display, open_select: None, media_filter: 0, selected_media: 0, theme_filter: 0, selected_theme: 0,
-            studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, seen_generation: 0,
+            studio_tab: 0, inspector_tab: 0, status: None, status_until: None, maximized: false, monitor_theme: None, media_search: None, theme_search: None, seen_generation: 0, pending_geometry: None,
             studio: Default::default(),
         }
     }
@@ -118,6 +120,26 @@ impl OniApp {
         .detach();
     }
 
+    /// Remember where the window is (gui.py `remember_window_position`): moves and resizes are
+    /// saved once the window has been still for a moment; closing saves at once.
+    pub fn track_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.maximized = window.is_maximized();
+            if let Some((g, max)) = crate::placement::current(window, cx) {
+                this.pending_geometry = Some((g, max, Instant::now()));
+            }
+        })
+        .detach();
+    }
+
+    /// Save the window's geometry now (close / hide to tray / exit).
+    pub fn save_placement(&mut self, window: &Window, cx: &App) {
+        self.pending_geometry = None;
+        if let Some((g, max)) = crate::placement::current(window, cx) {
+            self.model.send(Command::SaveWindowGeometry(g, max));
+        }
+    }
+
     fn recolor_inputs(&mut self, cx: &mut Context<Self>) {
         let p = self.palette;
         for input in [&self.media_search, &self.theme_search].into_iter().flatten() {
@@ -140,6 +162,10 @@ impl OniApp {
                 },
             }
             dirty = true;
+        }
+        if self.pending_geometry.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= Duration::from_millis(700))
+            && let Some((g, max, _)) = self.pending_geometry.take() {
+            self.model.send(Command::SaveWindowGeometry(g, max));
         }
         if self.status_until.is_some_and(|t| Instant::now() >= t) {
             self.status = None;
@@ -341,6 +367,7 @@ impl OniApp {
             .child(btn("win-max", if self.maximized { "win-restore" } else { "win-max" }, WindowControlArea::Max, false).on_click(cx.listener(|this, _, window, cx| { window.zoom_window(); this.maximized = !this.maximized; cx.notify(); })))
             .child(btn("win-close", "win-close", WindowControlArea::Close, true).on_click(cx.listener(|this, _, window, cx| {
                 // "Minimize to tray" (default): the window goes away, LCD output keeps running in the background.
+                this.save_placement(window, cx);
                 if this.model.settings().close_button_behavior == "exit_application" { this.send(Command::Quit, cx); } else { window.remove_window(); }
             })))
     }

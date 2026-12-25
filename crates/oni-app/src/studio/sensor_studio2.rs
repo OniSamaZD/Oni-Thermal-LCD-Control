@@ -6,7 +6,7 @@ use oni_themes::studio2::{self, DISPLAY_NAMES, FPS_CHOICES, ROTATIONS, SENSORS};
 use serde_json::Value;
 
 use super::canvas::{CanvasPaint, paint_canvas, to_design};
-use super::controls::{color, edit_box, field_row, menu, mini, number, section, tool};
+use super::controls::{MenuItem, color, edit_box, field_row, menu, mini, number, section, tool};
 use super::ds_editor::PreviewMode;
 use super::s2_editor::{INSPECTOR_SECTIONS, PALETTE, PALETTE_GROUPS, Studio2Editor, choices, label};
 use super::{EditKind, EditTarget};
@@ -70,7 +70,7 @@ pub fn render(app: &mut OniApp, w: f32, window: &mut Window, cx: &mut Context<On
     let center = canvas_panel(app, image, center_w, cx);
     let right = inspector(app, right_w, cx);
     any(div().id("s2-page").track_focus(&focus).key_context("SensorStudio2").flex().flex_col().gap(s(14.0))
-        .on_key_down(cx.listener(|this, ev, window, cx| super::key_down(this, ev, window, cx)))
+        .on_key_down(cx.listener(super::key_down))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { if let Some(f) = &this.studio.focus { window.focus(f, cx); } }))
         .child(bar)
         .child(div().flex().items_start().gap(s(16.0)).child(left).child(center).child(right)))
@@ -107,7 +107,7 @@ fn top_bar(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
     let mut more = div().relative().child(button("s2-more", "More", Some("chevron-down"), Kind::Normal, &p, cx.listener(|this, _, _, cx| { this.studio.s2_menu = !this.studio.s2_menu; cx.notify(); })));
     if app.studio.s2_menu {
         let rot = app.studio.s2().doc["rotation"].as_i64().unwrap_or(0);
-        let mut items: Vec<(String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>)> = vec![
+        let mut items: Vec<MenuItem> = vec![
             ("Import theme (.oni2)…".into(), Box::new(|this, _, cx| super::pick_file(this, "Import a Studio 2 theme", cx, |app, path| { app.studio.s2().import(&path); }))),
             ("Export theme (.oni2)…".into(), Box::new(|this, _, cx| { let n = this.studio.s2().name().to_string(); super::pick_save(this, &format!("{n}.oni2"), cx, |app, path| { app.studio.s2().export(&path); }); })),
             ("Duplicate theme".into(), Box::new(|this, _, _| this.studio.s2().duplicate())),

@@ -170,3 +170,22 @@ fn studio_apply_reaches_the_panels() {
     assert!(host.provider_sensors().iter().any(|(id, _)| id == "Test:t1"));
     env.model.shutdown();
 }
+
+#[test]
+fn window_geometry_round_trips_and_honours_remember_setting() {
+    use oni_app::model::{Command, UiModel};
+    let mut env = start(Some(r#"{"remember_window_position": true, "window_geometry": [-2400, 60, 1672, 941], "window_maximized": false}"#.into()));
+    assert_eq!(env.model.window_geometry(), Some(vec![-2400, 60, 1672, 941]));
+    env.model.send(Command::SaveWindowGeometry(vec![-2300, 80, 1700, 960], true));
+    env.model.shutdown();
+    let v = saved(&env.settings);
+    assert_eq!(v["window_geometry"], serde_json::json!([-2300, 80, 1700, 960]));
+    assert_eq!(v["window_maximized"], serde_json::json!(true));
+
+    // remember_window_position off: nothing restored, nothing saved
+    let mut env = start(Some(r#"{"remember_window_position": false, "window_geometry": [10, 20, 1300, 800]}"#.into()));
+    assert_eq!(env.model.window_geometry(), None);
+    env.model.send(Command::SaveWindowGeometry(vec![1, 2, 1300, 800], false));
+    env.model.shutdown();
+    assert_eq!(saved(&env.settings)["window_geometry"], serde_json::json!([10, 20, 1300, 800]));
+}

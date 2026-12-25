@@ -152,7 +152,10 @@ pub fn mini(app: &OniApp, id: &str, label: &str, cx: &mut Context<OniApp>, f: im
 }
 
 /// Popup menu anchored under a trigger.
-pub fn menu(app: &OniApp, id: &str, items: Vec<(String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>)>, width: f32, cx: &mut Context<OniApp>) -> AnyElement {
+/// A menu entry: label and what it does.
+pub type MenuItem = (String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>);
+
+pub fn menu(app: &OniApp, id: &str, items: Vec<MenuItem>, width: f32, cx: &mut Context<OniApp>) -> AnyElement {
     let p = app.palette;
     let rows = items.into_iter().enumerate().map(|(i, (label, f))| {
         let hover = hsla(p.border, 0.9);

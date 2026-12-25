@@ -26,9 +26,15 @@ pub const BUILTIN_THEME_CATEGORIES: [&str; 7] = ["Cyberpunk / Neon", "Minimal / 
 
 /// `%LOCALAPPDATA%\OniThermalLcd\sensor-themes`.
 pub fn default_user_theme_directory() -> PathBuf {
+    if let Some(dir) = settings_dir_override() {
+        return dir.join("sensor-themes");
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(home_dir).unwrap_or_else(|| PathBuf::from("."));
     base.join("OniThermalLcd").join("sensor-themes")
 }
+
+/// `ONI_LCD_SETTINGS_DIR` (same override as oni-core's `app_data_dir`): the whole data folder.
+pub fn settings_dir_override() -> Option<PathBuf> { std::env::var_os("ONI_LCD_SETTINGS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from) }
 
 fn home_dir() -> Option<PathBuf> { std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from) }
 

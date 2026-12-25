@@ -129,9 +129,8 @@ impl DisplayStudioEditor {
     }
 
     pub fn dirty(&mut self) -> bool {
-        if let Some((rev, d)) = self.dirty_cache {
-            if rev == self.revision { return d; }
-        }
+        if let Some((rev, d)) = self.dirty_cache
+            && rev == self.revision { return d; }
         let d = self.doc.dirty();
         self.dirty_cache = Some((self.revision, d));
         d
@@ -187,16 +186,14 @@ impl DisplayStudioEditor {
     }
 
     pub fn mouse_down(&mut self, p: (f64, f64), view: &View, additive: bool) {
-        if let [only] = self.selection.as_slice() {
-            if let Some(e) = self.element(only).filter(|e| !e.locked && e.visible) {
-                if let Some(handle) = hit_handle(&Self::rect_of(e), view, p, 7.0) {
+        if let [only] = self.selection.as_slice()
+            && let Some(e) = self.element(only).filter(|e| !e.locked && e.visible)
+                && let Some(handle) = hit_handle(&Self::rect_of(e), view, p, 7.0) {
                     let (id, orig) = (e.id.clone(), Self::rect_of(e));
                     self.doc.begin_interaction();
                     self.drag = Some(Drag { kind: DragKind::Resize { id, handle, orig }, start: p, current: p, moved: false });
                     return;
                 }
-            }
-        }
         match self.hit(p) {
             Some(id) => {
                 if additive { self.toggle_selected(&id); } else if !self.selection.contains(&id) { self.select_only(&id); }
@@ -336,14 +333,14 @@ impl DisplayStudioEditor {
 
     pub fn paste(&mut self) {
         let r = self.doc.paste();
-        if let Some(created) = self.report("Pasted", r) { if !created.is_empty() { self.selection = created; } }
+        if let Some(created) = self.report("Pasted", r) && !created.is_empty() { self.selection = created; }
     }
 
     pub fn duplicate_selected(&mut self) {
         let ids = self.ids();
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let r = self.doc.duplicate_elements(&refs);
-        if let Some(created) = self.report("Duplicated", r) { if !created.is_empty() { self.selection = created; } }
+        if let Some(created) = self.report("Duplicated", r) && !created.is_empty() { self.selection = created; }
     }
 
     /// "front" / "forward" / "backward" / "back".
@@ -371,7 +368,7 @@ impl DisplayStudioEditor {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let target = self.alignment_target.clone();
         let r = self.doc.align(&refs, op, target.as_deref());
-        if let Some(changed) = self.report("", r) { if !changed { self.status = "Nothing to align".into(); } }
+        if let Some(changed) = self.report("", r) && !changed { self.status = "Nothing to align".into(); }
     }
 
     pub fn smart_align(&mut self, apply: bool) {

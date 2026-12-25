@@ -278,14 +278,12 @@ pub fn key_down(app: &mut OniApp, ev: &KeyDownEvent, _window: &mut Window, cx: &
             "v" if ctrl => { if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { edit.buffer.push_str(t.lines().next().unwrap_or("")); } }
             "a" if ctrl => edit.buffer.clear(),
             _ => {
-                if !ctrl {
-                    if let Some(ch) = &k.key_char { if !ch.chars().any(char::is_control) { edit.buffer.push_str(ch); } }
-                }
+                if !ctrl
+                    && let Some(ch) = &k.key_char && !ch.chars().any(char::is_control) { edit.buffer.push_str(ch); }
             }
         }
-        if let Some(e) = &app.studio.edit {
-            if e.kind == EditKind::Search { let (t, b) = (e.target.clone(), e.buffer.clone()); commit_value(app, &t, Value::String(b), cx); }
-        }
+        if let Some(e) = &app.studio.edit
+            && e.kind == EditKind::Search { let (t, b) = (e.target.clone(), e.buffer.clone()); commit_value(app, &t, Value::String(b), cx); }
         cx.notify();
         return;
     }
@@ -342,9 +340,8 @@ pub fn ds_frame(app: &mut OniApp, window: &mut Window) -> Arc<RenderImage> {
     let tick = app.studio.live_tick;
     let live = (app.studio.ds().preview == PreviewMode::Live).then(|| app.studio.host.live_values());
     let rev = app.studio.ds().revision;
-    if let Some((r, t, img)) = &app.studio.ds_frame {
-        if *r == rev && *t == tick { return img.clone(); }
-    }
+    if let Some((r, t, img)) = &app.studio.ds_frame
+        && *r == rev && *t == tick { return img.clone(); }
     let rgba = app.studio.ds().render(live.as_ref());
     let img = crate::art::to_render_image(rgba);
     if let Some((_, _, old)) = app.studio.ds_frame.replace((rev, tick, img.clone())) { app.studio.stale_images.push(old); }
@@ -356,9 +353,8 @@ pub fn s2_frame(app: &mut OniApp, window: &mut Window) -> Arc<RenderImage> {
     let tick = app.studio.live_tick;
     let live = (app.studio.s2().preview == PreviewMode::Live).then(|| app.studio.host.live_values());
     let rev = app.studio.s2().revision;
-    if let Some((r, t, img)) = &app.studio.s2_frame {
-        if *r == rev && *t == tick { return img.clone(); }
-    }
+    if let Some((r, t, img)) = &app.studio.s2_frame
+        && *r == rev && *t == tick { return img.clone(); }
     let rgba = app.studio.s2().render(live.as_ref());
     let img = crate::art::to_render_image(rgba);
     if let Some((_, _, old)) = app.studio.s2_frame.replace((rev, tick, img.clone())) { app.studio.stale_images.push(old); }
@@ -389,9 +385,8 @@ pub fn pick_file(app: &mut OniApp, prompt: &str, cx: &mut Context<OniApp>, then:
     let _ = app;
     let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(prompt.to_string().into()) });
     cx.spawn(async move |this, cx| {
-        if let Ok(Ok(Some(paths))) = rx.await {
-            if let Some(p) = paths.into_iter().next() { let _ = this.update(cx, |app, cx| { then(app, p); cx.notify(); }); }
-        }
+        if let Ok(Ok(Some(paths))) = rx.await
+            && let Some(p) = paths.into_iter().next() { let _ = this.update(cx, |app, cx| { then(app, p); cx.notify(); }); }
     }).detach();
 }
 

@@ -128,6 +128,9 @@ pub enum Command {
     DeleteProfile(String),
     /// Stop output on every display (tray "Pause all").
     PauseAll,
+    /// The main window moved / resized / closed: its normal rect (Qt-compatible `[x, y, w, h]`)
+    /// and maximized state, saved when `remember_window_position` is on.
+    SaveWindowGeometry(Vec<i64>, bool),
     Quit,
 }
 
@@ -151,6 +154,8 @@ pub trait UiModel {
     fn send(&mut self, command: Command);
     /// Changes whenever anything shown may have changed (the window repaints when it moves).
     fn generation(&self) -> u64 { 0 }
+    /// Saved main-window geometry `[x, y, w, h]` when `remember_window_position` is on.
+    fn window_geometry(&self) -> Option<Vec<i64>> { None }
     /// Pending interface events (drained).
     fn take_events(&mut self) -> Vec<UiEvent> { Vec::new() }
     /// Graceful stop before the process exits: settings saved, LCD sessions closed.

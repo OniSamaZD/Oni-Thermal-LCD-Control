@@ -328,7 +328,8 @@ pub struct SettingsStore {
 impl SettingsStore {
     pub fn new(path: impl Into<PathBuf>) -> Self { Self { path: path.into() } }
 
-    /// `%LOCALAPPDATA%\OniThermalLcd\settings.json` (home directory when LOCALAPPDATA is unset).
+    /// `%LOCALAPPDATA%\OniThermalLcd\settings.json` (home directory when LOCALAPPDATA is unset;
+    /// `ONI_LCD_SETTINGS_DIR` overrides the folder).
     pub fn default_path() -> PathBuf { app_data_dir().join("settings.json") }
 
     pub fn load(&self) -> AppSettings {
@@ -366,7 +367,11 @@ pub fn first_difference(a: &str, b: &str) -> Option<(usize, String, String)> {
 }
 
 /// `%LOCALAPPDATA%\OniThermalLcd` (logs, settings, themes live here).
+/// `ONI_LCD_SETTINGS_DIR` replaces the whole folder (safe tests against a copy of real settings).
 pub fn app_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ONI_LCD_SETTINGS_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| Path::new(".").to_path_buf());
     base.join("OniThermalLcd")
 }

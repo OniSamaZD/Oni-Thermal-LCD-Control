@@ -4,6 +4,7 @@ pub mod app;
 pub mod art;
 pub mod icons;
 pub mod live;
+pub mod placement;
 pub mod platform;
 pub mod model;
 pub mod pages;

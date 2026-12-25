@@ -8,7 +8,7 @@ use oni_themes::theme::{ELEMENT_TYPES, SUPPORTED_SENSOR_BINDINGS, applicable_ele
 use serde_json::Value;
 
 use super::canvas::{CanvasPaint, paint_canvas, to_design};
-use super::controls::{color, edit_box, field_row, menu, mini, number, section, tool};
+use super::controls::{MenuItem, color, edit_box, field_row, menu, mini, number, section, tool};
 use super::ds_editor::{DisplayStudioEditor, PreviewMode, SENSOR_CATEGORIES, friendly_sensor, sensor_category};
 use super::{EditKind, EditTarget};
 use crate::app::OniApp;
@@ -97,7 +97,7 @@ pub fn render(app: &mut OniApp, w: f32, window: &mut Window, cx: &mut Context<On
     let center = canvas_panel(app, image, center_w, cx);
     let right = inspector(app, right_w, cx);
     any(div().id("ds-page").track_focus(&focus).key_context("DisplayStudio").flex().flex_col().gap(s(14.0))
-        .on_key_down(cx.listener(|this, ev, window, cx| super::key_down(this, ev, window, cx)))
+        .on_key_down(cx.listener(super::key_down))
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
             if let Some(f) = &this.studio.focus { window.focus(f, cx); }
         }))
@@ -142,7 +142,7 @@ fn command_bar(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
         cx.notify();
     })));
     if file_menu_open {
-        let items: Vec<(String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>)> = vec![
+        let items: Vec<MenuItem> = vec![
             ("Save As…".into(), Box::new(|this, window, cx| { let n = this.studio.ds().theme().map(|t| format!("{} Copy", t.name)).unwrap_or_default(); super::begin_edit(this, EditTarget::DsSaveAs, EditKind::Text(128), n, window, cx); })),
             ("Revert to saved".into(), Box::new(|this, _, _| { let ds = this.studio.ds(); let r = ds.doc.discard_changes(); if let Err(e) = r { ds.status = e.0; } ds.touch(); })),
             (String::new(), Box::new(|_, _, _| {})),
@@ -200,6 +200,7 @@ fn left_panel(app: &mut OniApp, w: f32, cx: &mut Context<OniApp>) -> AnyElement 
     any(panel(&p).w(s(w)).flex_none().p(s(12.0)).gap(s(10.0)).child(tab_row).child(body))
 }
 
+#[allow(clippy::too_many_arguments)] // one row widget: id, two text lines, icon, state, click
 fn list_item(app: &OniApp, id: String, title: String, sub: String, icon_name: &'static str, selected: bool, cx: &mut Context<OniApp>, f: impl Fn(&mut OniApp, &mut Window, &mut Context<OniApp>) + 'static) -> gpui::Stateful<gpui::Div> {
     let p = app.palette;
     let hover = hsla(p.panel_2, 0.9);
@@ -306,8 +307,8 @@ fn layers_tab(app: &mut OniApp, cx: &mut Context<OniApp>) -> AnyElement {
         cx.notify();
     })).w_full());
     if align_open {
-        let op = |label: &str, op: &'static str| -> (String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>) { (label.to_string(), Box::new(move |this: &mut OniApp, _: &mut Window, _: &mut Context<OniApp>| this.studio.ds().align(op))) };
-        let items: Vec<(String, Box<dyn Fn(&mut OniApp, &mut Window, &mut Context<OniApp>)>)> = vec![
+        let op = |label: &str, op: &'static str| -> MenuItem { (label.to_string(), Box::new(move |this: &mut OniApp, _: &mut Window, _: &mut Context<OniApp>| this.studio.ds().align(op))) };
+        let items: Vec<MenuItem> = vec![
             ("Auto Place Selected".into(), Box::new(|this, _, _| this.studio.ds().smart_align(true))),
             ("Preview Smart Alignment".into(), Box::new(|this, _, _| this.studio.ds().smart_align(false))),
             (String::new(), Box::new(|_, _, _| {})),

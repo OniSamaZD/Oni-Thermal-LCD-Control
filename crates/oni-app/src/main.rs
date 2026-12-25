@@ -39,21 +39,30 @@ fn open_main_window(cx: &mut App) {
         return;
     }
     let model = cx.global::<Shell>().model.clone();
-    let bounds = Bounds::centered(None, size(px(1672.0), px(941.0)), cx);
+    // gui.py: reopen where it was last placed (saved monitor), clamped onto a visible monitor;
+    // otherwise the default size on the monitor under the cursor.
+    use oni_app::model::UiModel;
+    let saved = model.window_geometry();
+    let (display_id, bounds) = match oni_app::placement::window_options(saved.as_deref(), cx) {
+        Some((d, b)) => (Some(d), b),
+        None => (None, Bounds::centered(None, size(px(1672.0), px(941.0)), cx)),
+    };
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: Some(TitlebarOptions { title: Some("ONI Thermal LCD Control".into()), appears_transparent: true, traffic_light_position: Some(point(px(12.0), px(12.0))) }),
             window_decorations: Some(WindowDecorations::Client),
             window_min_size: Some(size(px(1180.0), px(720.0))),
             app_id: Some("OniThermalLcd".into()),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| {
+        move |window, cx| cx.new(|cx| {
             let mut app = OniApp::new(Box::new(model.clone()));
             // Display Studio / Sensor Studio 2 "Apply / Send to LCD" go to the real panels
             app.studio.host = Box::new(oni_app::live::LiveStudioHost::new(model));
             app.attach(cx);
+            app.track_placement(window, cx);
             app
         }),
     );
@@ -77,6 +86,10 @@ fn open_main_window(cx: &mut App) {
 
 /// Exit for real: stop LCD output gracefully, then the process.
 fn quit(cx: &mut App) {
+    // remember where the window was (tray Exit / `--quit` / second-launch quit)
+    if let Some(handle) = cx.global::<Shell>().window {
+        let _ = handle.update(cx, |app, window, cx| app.save_placement(window, cx));
+    }
     let mut model = cx.global::<Shell>().model.clone();
     model.shutdown();
     cx.quit();
