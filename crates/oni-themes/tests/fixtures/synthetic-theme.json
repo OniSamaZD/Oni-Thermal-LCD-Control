@@ -1,0 +1,27 @@
+{
+  "id": "synthetic-coverage", "name": "Synthetic coverage",
+  "canvas": {"width": 1280, "height": 480, "preset": "0416:5302"},
+  "background_color": "#0A1020", "background_gradient": ["#0A1020", "#202A55", "#401030"],
+  "background_asset": "assets/bg.png", "background_fit": "cover", "background_opacity": 0.5,
+  "elements": [
+    {"id": "title", "name": "Title", "type": "text", "x": 30, "y": 16, "width": 560, "height": 60, "text": "ONI THEMES · 9.16\"", "font_size": 40, "font_weight": 700, "letter_spacing": 3, "text_color": "#FFFFFF", "text_outline_color": "#FF2266", "text_outline_width": 2},
+    {"id": "clock", "name": "Clock", "type": "clock", "x": 900, "y": 10, "width": 350, "height": 70, "font_size": 52, "font_weight": 700, "alignment": "right", "time_format": "%H:%M:%S"},
+    {"id": "date", "name": "Date", "type": "date", "x": 900, "y": 80, "width": 350, "height": 36, "font_size": 22, "alignment": "right", "date_format": "%A, %d %B %Y", "text_color": "#9FB3C8"},
+    {"id": "cpu-ring", "name": "CPU ring", "type": "ring_gauge", "x": 30, "y": 100, "width": 220, "height": 220, "sensor_binding": "cpu.usage", "thickness": 18, "value_color": "#2BC8FF", "track_color": "#1A2635", "glow": true, "glow_color": "#2BC8FFAA", "glow_strength": 8},
+    {"id": "gpu-arc", "name": "GPU arc", "type": "arc_gauge", "x": 270, "y": 100, "width": 220, "height": 220, "sensor_binding": "gpu.temperature", "thickness": 14, "start_angle": 150, "end_angle": 390, "warning_threshold": 60, "critical_threshold": 85, "direction": "counterclockwise"},
+    {"id": "cpu-value", "name": "CPU value", "type": "sensor_label_value", "x": 520, "y": 110, "width": 360, "height": 80, "sensor_binding": "cpu.temperature", "text": "CPU", "unit": "°C", "font_size": 44, "font_weight": 700, "background_color": "#00000088", "corner_radius": 16, "border_color": "#2BC8FF", "border_width": 2, "padding": 8},
+    {"id": "gpu-label", "name": "GPU label", "type": "sensor_label", "x": 520, "y": 200, "width": 200, "height": 40, "sensor_binding": "gpu.temperature", "font_size": 22, "text_color": "#C9D6E8", "vertical_alignment": "top"},
+    {"id": "fps", "name": "FPS", "type": "fps", "x": 900, "y": 130, "width": 350, "height": 90, "sensor_binding": "game.fps", "unit": " FPS", "decimal_precision": 0, "font_size": 60, "font_weight": 700, "alignment": "center", "shadow": true, "shadow_color": "#000000C0", "shadow_blur": 5, "shadow_offset_x": 4, "shadow_offset_y": 5},
+    {"id": "frametime", "name": "Frametime", "type": "frametime", "x": 900, "y": 225, "width": 350, "height": 40, "sensor_binding": "game.frametime", "unit": " ms", "font_size": 24, "alignment": "center", "vertical_alignment": "bottom", "text_color": "#9FB3C8"},
+    {"id": "long-name", "name": "Long name", "type": "sensor_value", "x": 520, "y": 250, "width": 260, "height": 34, "sensor_binding": "cpu.model", "font_size": 28, "text_color": "#FFFFFF"},
+    {"id": "ram", "name": "RAM", "type": "horizontal_bar", "x": 30, "y": 340, "width": 600, "height": 30, "sensor_binding": "memory.usage", "corner_radius": 12, "value_color": "#62F58A", "track_color": "#172231"},
+    {"id": "vram", "name": "VRAM", "type": "progress_bar", "x": 30, "y": 380, "width": 600, "height": 22, "sensor_binding": "gpu.memory_usage", "direction": "right_to_left", "corner_radius": 6, "fill_gradient": ["#FF3158", "#FF7A32"]},
+    {"id": "pump", "name": "Pump", "type": "vertical_bar", "x": 650, "y": 300, "width": 40, "height": 160, "sensor_binding": "cooling.pump_speed", "maximum": 4000, "corner_radius": 10, "value_color": "#FFB547"},
+    {"id": "cpu-graph", "name": "CPU graph", "type": "area_graph", "x": 710, "y": 290, "width": 540, "height": 170, "sensor_binding": "cpu.usage", "fill": true, "fill_color": "#2BC8FF40", "line_width": 4, "background_color": "#071522", "border_color": "#164B67", "border_width": 1},
+    {"id": "ft-graph", "name": "Frametime graph", "type": "line_graph", "x": 710, "y": 290, "width": 540, "height": 170, "sensor_binding": "game.frametime", "automatic_scale": true, "smoothing": true, "line_width": 3, "value_color": "#FF4FD8", "z_index": 2},
+    {"id": "badge", "name": "Badge", "type": "image", "x": 1100, "y": 300, "width": 150, "height": 90, "asset": "assets/badge.png", "opacity": 0.7, "z_index": 3},
+    {"id": "badge-cover", "name": "Badge cover", "type": "icon", "x": 1180, "y": 400, "width": 70, "height": 70, "asset": "assets/badge.png", "image_fit": "cover", "rotation": 15, "z_index": 3},
+    {"id": "missing", "name": "Missing", "type": "image", "x": 1180, "y": 120, "width": 60, "height": 40, "asset": "assets/nope.png", "z_index": -1},
+    {"id": "hidden", "name": "Hidden", "type": "text", "x": 0, "y": 0, "width": 100, "height": 40, "text": "hidden", "visible": false}
+  ]
+}

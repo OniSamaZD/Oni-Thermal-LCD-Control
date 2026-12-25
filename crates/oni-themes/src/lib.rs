@@ -1,0 +1,20 @@
+//! ONI sensor themes, Studio 2 documents and the Display Studio document model.
+//!
+//! Ported from the Python app (`sensor_theme*.py`, `studio2/`, `studio/document.py`, `theme_package.py`,
+//! `profile_package.py`, `theme_media.py`). Every file format reads and writes exactly as in the Python
+//! app, so existing user themes, Studio 2 documents and packages load unchanged.
+
+pub mod media;
+pub mod package;
+pub mod pil;
+pub mod py;
+pub mod render;
+pub mod sensor;
+pub mod store;
+pub mod text;
+pub mod theme;
+
+pub use render::{History, HistorySample, RenderOptions, SensorThemeRenderer};
+pub use sensor::{ResolvedSensor, SensorRecord, SensorScalar, SensorSource, ValueMap, format_sensor_value, sample_sensor_values};
+pub use text::FontLibrary;
+pub use theme::{SensorTheme, ThemeCanvas, ThemeElement, ThemeValidationError};
