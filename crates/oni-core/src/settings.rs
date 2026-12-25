@@ -56,7 +56,7 @@ impl Default for DisplayProfile {
 }
 
 impl DisplayProfile {
-    const FIELDS: [&'static str; 19] = ["media", "fit_mode", "rotation", "fps", "playing", "pan_x", "pan_y", "zoom", "quality", "brightness", "desired_playback_state", "output_mode", "sensor_template", "preview_scale", "media_type", "media_by_type", "sensor_theme_id", "sensor_theme_fps", "theme_overlay_opacity"];
+    pub const FIELDS: [&'static str; 19] = ["media", "fit_mode", "rotation", "fps", "playing", "pan_x", "pan_y", "zoom", "quality", "brightness", "desired_playback_state", "output_mode", "sensor_template", "preview_scale", "media_type", "media_by_type", "sensor_theme_id", "sensor_theme_fps", "theme_overlay_opacity"];
 
     /// Lenient per-field load; "0.2" FPS migrates to "0.1" (retired row), like the Python store.
     pub fn from_value(v: &Value) -> Self {

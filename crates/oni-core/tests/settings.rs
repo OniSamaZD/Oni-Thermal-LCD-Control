@@ -85,3 +85,17 @@ fn first_difference_reports_offset_and_context() {
     assert_eq!((at, a.as_str(), b.as_str()), (1, "\\r\\n  \\\"x\\\"", "\\n  \\\"x\\\""));
     assert_eq!(first_difference("ab", "abc").unwrap().0, 2);
 }
+
+#[test]
+fn floats_survive_a_load_save_cycle_exactly() {
+    // Regression: without serde_json's float_roundtrip parsing, values such as -4.8341364548700964e-26
+    // came back one ulp off and the saved file no longer matched what Python wrote.
+    let text = r#"{"monitor_layouts": {"a": -4.8341364548700964e-26, "b": 0.30000000000000004, "c": 1e+16, "d": 5e-324, "e": 1.7976931348623157e+308, "f": 123456789.12345679}}"#;
+    let s = AppSettings::from_value(&serde_json::from_str(text).unwrap());
+    let out = s.to_json();
+    for lit in ["-4.8341364548700964e-26", "0.30000000000000004", "1e+16", "5e-324", "1.7976931348623157e+308", "123456789.12345679"] {
+        assert!(out.contains(lit), "{lit} missing from\n{out}");
+    }
+    let again = AppSettings::from_value(&serde_json::from_str(&out).unwrap());
+    assert_eq!(again.to_json(), out);
+}
