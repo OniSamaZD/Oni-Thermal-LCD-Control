@@ -246,6 +246,11 @@ struct Overlapped {
 
 /// Wait used after CancelIoEx for the cancelled request to complete (Python waited 1000 ms).
 const CANCEL_COMPLETION_MS: u32 = 1000;
+/// WinUSB enforces the pipe's PIPE_TRANSFER_TIMEOUT itself and completes the request with
+/// ERROR_SEM_TIMEOUT. Waiting a little longer than that lets the driver finish the request instead of
+/// racing it with CancelIoEx (the 1 ms "pending input" probe otherwise hit the cancel path every frame,
+/// costing up to a timer tick of ~15 ms). The cancel path stays as the backstop.
+const WINUSB_WAIT_GRACE_MS: u32 = 250;
 
 impl Overlapped {
     fn new() -> Result<Self, UsbError> {
@@ -421,7 +426,7 @@ impl WinUsbLink {
         let n = self.io.run(
             "WinUSB read",
             self.file,
-            timeout_ms.max(1),
+            timeout_ms.max(1) + WINUSB_WAIT_GRACE_MS,
             &mut self.read_buf,
             |ptr, ov| unsafe { WinUsb_ReadPipe(usb, ep, ptr, len as u32, null_mut(), ov) != 0 },
             |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 },
@@ -440,7 +445,7 @@ impl Link for WinUsbLink {
         let n = self.io.run(
             "WinUSB write",
             self.file,
-            timeout_ms,
+            timeout_ms + WINUSB_WAIT_GRACE_MS,
             &mut self.write_buf,
             |ptr, ov| unsafe { WinUsb_WritePipe(usb, ep, ptr, len, null_mut(), ov) != 0 },
             |ov, n| unsafe { WinUsb_GetOverlappedResult(usb, ov, n, 0) != 0 },
